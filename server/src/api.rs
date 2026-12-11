@@ -1,0 +1,559 @@
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use read_core::model::BookFormat;
+use read_core::parser::parse_book_file;
+use serde::{Deserialize, Serialize};
+use tower::ServiceExt;
+use tower_http::cors::CorsLayer;
+use tower_http::services::ServeFile;
+
+use crate::db::{
+    BookSourceKind, BookSummary, BookUpdatePatch, Database, DeleteOutcome,
+};
+use crate::scanner::{now_millis, scan_libraries};
+
+mod sync_api;
+
+use sync_api::{pull_sync, push_sync};
+
+const WEB_INDEX_HTML: &str = include_str!("../web/index.html");
+const WEB_STYLES_CSS: &str = include_str!("../web/styles.css");
+const WEB_APP_JS: &str = include_str!("../web/app.js");
+
+pub const MAX_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_COVER_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Database,
+    pub books_dir: PathBuf,
+    pub uploads_dir: PathBuf,
+    pub covers_dir: PathBuf,
+    pub auth_token: Option<String>,
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/books", get(list_books))
+        .route("/books/scan", post(trigger_scan))
+        .route(
+            "/books/upload",
+            post(upload_book).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route("/excluded", get(list_excluded))
+        .route("/books/excluded", get(list_excluded))
+        .route(
+            "/books/:fingerprint",
+            get(get_book).patch(patch_book).delete(delete_book),
+        )
+        .route("/books/:fingerprint/file", get(download_book))
+        .route(
+            "/books/:fingerprint/cover",
+            get(get_cover)
+                .put(put_cover)
+                .layer(DefaultBodyLimit::max(MAX_COVER_BYTES)),
+        )
+        .route("/books/:fingerprint/restore", post(restore_book))
+        .route("/stats", get(get_stats))
+        .route("/sync/pull", get(pull_sync))
+        .route("/sync/push", post(push_sync))
+        .layer(middleware::from_fn_with_state(state.clone(), auth_guard));
+
+    Router::new()
+        .route("/", get(web_ui))
+        .route("/assets/styles.css", get(web_styles))
+        .route("/assets/app.js", get(web_app))
+        .nest("/api/v1", api)
+        .layer(CorsLayer::permissive())
+        .with_state(state)
+}
+
+async fn auth_guard(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if req.uri().path().ends_with("/health") {
+        return Ok(next.run(req).await);
+    }
+    let Some(expected) = state.auth_token.as_deref() else {
+        return Ok(next.run(req).await);
+    };
+    let provided = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+
+    if provided == Some(expected) {
+        Ok(next.run(req).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn web_ui() -> Html<&'static str> {
+    Html(WEB_INDEX_HTML)
+}
+
+async fn web_styles() -> Response {
+    static_asset("text/css; charset=utf-8", WEB_STYLES_CSS)
+}
+
+async fn web_app() -> Response {
+    static_asset("text/javascript; charset=utf-8", WEB_APP_JS)
+}
+
+fn static_asset(content_type: &'static str, body: &'static str) -> Response {
+    let mut res = Response::new(Body::from(body));
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    res
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    version: &'static str,
+    auth_required: bool,
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        auth_required: state.auth_token.is_some(),
+    })
+}
+
+#[derive(Deserialize)]
+struct ListBooksQuery {
+    q: Option<String>,
+    format: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+async fn list_books(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ListBooksQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let format = params.format.as_deref().and_then(BookFormat::from_extension);
+    let limit = params.limit.unwrap_or(50).min(200);
+    let offset = params.offset.unwrap_or(0);
+
+    let books = tokio::task::spawn_blocking(move || {
+        db.list_books(params.q.as_deref(), format, limit, offset)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(books))
+}
+
+async fn trigger_scan(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, StatusCode> {
+    let books_dir = state.books_dir.clone();
+    let uploads_dir = state.uploads_dir.clone();
+    let covers_dir = state.covers_dir.clone();
+    let db = state.db.clone();
+
+    let report = tokio::task::spawn_blocking(move || {
+        scan_libraries(&books_dir, &uploads_dir, &covers_dir, &db)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(report))
+}
+
+async fn get_book(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let book = tokio::task::spawn_blocking(move || db.get_book(&fingerprint))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    match book {
+        Some(b) => Ok(Json(b)),
+        None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn download_book(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+    req: Request<Body>,
+) -> Result<Response, StatusCode> {
+    let db = state.db.clone();
+    let book = tokio::task::spawn_blocking(move || db.get_book(&fingerprint))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let file_path = PathBuf::from(&book.summary.file_path);
+    if !file_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let service = ServeFile::new(file_path);
+    service
+        .oneshot(req)
+        .await
+        .map(|res| res.into_response())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn get_cover(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+) -> Result<Response, StatusCode> {
+    let cover_path = state.covers_dir.join(&fingerprint);
+    if !cover_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let db = state.db.clone();
+    let mime = tokio::task::spawn_blocking(move || db.get_cover_mime(&fingerprint))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .unwrap_or_else(|| "image/jpeg".to_string());
+
+    let bytes = std::fs::read(cover_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut res = Response::new(Body::from(bytes));
+    if let Ok(val) = HeaderValue::from_str(&mime) {
+        res.headers_mut().insert(header::CONTENT_TYPE, val);
+    }
+    Ok(res)
+}
+
+#[derive(Serialize, Deserialize)]
+struct UploadResponse {
+    book: BookSummary,
+    deduplicated: bool,
+}
+
+fn sanitized_upload_name(file_name: &str) -> Result<(String, String), StatusCode> {
+    if file_name.is_empty()
+        || file_name.contains('\0')
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let Some(ext) = FsPath::new(file_name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+    else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if BookFormat::from_extension(&ext).is_none() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let stem = FsPath::new(file_name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if stem.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok((stem, ext))
+}
+
+fn safe_cover_key(fingerprint: &str) -> String {
+    fingerprint.replace(':', "_")
+}
+
+async fn upload_book(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Result<Response, StatusCode> {
+    let mut file_name: Option<String> = None;
+    let mut data: Option<Bytes> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+    {
+        if field.name() != Some("file") {
+            continue;
+        }
+        file_name = Some(field.file_name().unwrap_or("").to_string());
+        data = Some(
+            field
+                .bytes()
+                .await
+                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?,
+        );
+        break;
+    }
+
+    let file_name = file_name.ok_or(StatusCode::BAD_REQUEST)?;
+    let data = data.ok_or(StatusCode::BAD_REQUEST)?;
+    let (stem, ext) = sanitized_upload_name(&file_name)?;
+
+    let uploads_dir = state.uploads_dir.clone();
+    std::fs::create_dir_all(&uploads_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let temp_stem = format!(".upload-{}", now_millis());
+    let temp_path = uploads_dir.join(format!("{temp_stem}.{ext}"));
+
+    let temp_for_parse = temp_path.clone();
+    let parsed = tokio::task::spawn_blocking(move || {
+        std::fs::write(&temp_for_parse, &data)?;
+        parse_book_file(&temp_for_parse)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|err| {
+        let _ = std::fs::remove_file(&temp_path);
+        match err {
+            read_core::CoreError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            _ => StatusCode::BAD_REQUEST,
+        }
+    })?;
+
+    // TXT/EPUB without metadata falls back to the file stem; use the original
+    // upload name instead of the temporary ".upload-<ts>" name.
+    let mut parsed = parsed;
+    if parsed.metadata.title == temp_stem {
+        parsed.metadata.title = stem.clone();
+    }
+
+    let fingerprint = parsed.metadata.fingerprint.clone();
+    let covers_dir = state.covers_dir.clone();
+    let db = state.db.clone();
+
+    let result = tokio::task::spawn_blocking({
+        let fingerprint = fingerprint.clone();
+        let uploads_dir = uploads_dir.clone();
+        move || -> Result<UploadResponse, StatusCode> {
+            if let Some(existing) = db
+                .get_book(&fingerprint)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            {
+                let _ = std::fs::remove_file(&temp_path);
+                return Ok(UploadResponse {
+                    book: existing.summary,
+                    deduplicated: true,
+                });
+            }
+
+            let final_path = uploads_dir.join(format!("{}.{ext}", safe_cover_key(&fingerprint)));
+            std::fs::rename(&temp_path, &final_path)
+                .or_else(|_| std::fs::copy(&temp_path, &final_path).map(|_| ()))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let _ = std::fs::remove_file(&temp_path);
+
+            let mut cover_mime = None;
+            if let Some((bytes, mime)) = parsed.cover_bytes.clone() {
+                let cover_path = covers_dir.join(&fingerprint);
+                if std::fs::write(cover_path, bytes).is_ok() {
+                    cover_mime = Some(mime);
+                }
+            }
+
+            let path_str = final_path.to_string_lossy().into_owned();
+            db.upsert_book(
+                &parsed.metadata,
+                &path_str,
+                cover_mime.as_deref(),
+                BookSourceKind::Upload,
+                now_millis(),
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+            let book = db
+                .get_book(&fingerprint)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+                .summary;
+
+            Ok(UploadResponse {
+                book,
+                deduplicated: false,
+            })
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    match result {
+        Ok(response) => {
+            let status = if response.deduplicated {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            Ok((status, Json(response)).into_response())
+        }
+        Err(status) => Err(status),
+    }
+}
+
+async fn patch_book(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+    Json(patch): Json<BookUpdatePatch>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let updated = tokio::task::spawn_blocking(move || db.update_book_metadata(&fingerprint, &patch))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    match updated {
+        Some(summary) => Ok(Json(summary)),
+        None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn put_cover(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
+    if !mime.starts_with("image/") {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    if body.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let db = state.db.clone();
+    let fingerprint_check = fingerprint.clone();
+    let exists = tokio::task::spawn_blocking(move || db.get_book(&fingerprint_check))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .is_some();
+    if !exists {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let cover_path = state.covers_dir.join(&fingerprint);
+    std::fs::create_dir_all(&state.covers_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    std::fs::write(cover_path, body).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let fingerprint = fingerprint.clone();
+    let db = state.db.clone();
+    let mime = mime.clone();
+    tokio::task::spawn_blocking(move || db.update_book_cover(&fingerprint, &mime))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(StatusCode::OK)
+}
+
+#[derive(Deserialize)]
+struct DeleteBookQuery {
+    delete_file: Option<bool>,
+}
+
+async fn delete_book(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+    Query(query): Query<DeleteBookQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let covers_dir = state.covers_dir.clone();
+    let delete_file = query.delete_file.unwrap_or(false);
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        let outcome = db.delete_book(&fingerprint, delete_file)?;
+        if !matches!(outcome, DeleteOutcome::NotFound) {
+            let _ = std::fs::remove_file(covers_dir.join(&fingerprint));
+        }
+        Ok::<_, rusqlite::Error>(outcome)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    match outcome {
+        DeleteOutcome::NotFound => Err(StatusCode::NOT_FOUND),
+        DeleteOutcome::ExcludedFromRo => Ok(Json(serde_json::json!({
+            "deleted": true,
+            "source_kind": "books_ro",
+            "excluded": true,
+        }))),
+        DeleteOutcome::DeletedUpload { removed_file } => Ok(Json(serde_json::json!({
+            "deleted": true,
+            "source_kind": "upload",
+            "removed_file": removed_file,
+        }))),
+    }
+}
+
+async fn restore_book(
+    State(state): State<Arc<AppState>>,
+    Path(fingerprint): Path<String>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let restored = tokio::task::spawn_blocking(move || db.restore_excluded_book(&fingerprint))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if restored {
+        Ok(Json(serde_json::json!({ "restored": true })))
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+async fn list_excluded(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let excluded = tokio::task::spawn_blocking(move || db.list_excluded_books())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(excluded))
+}
+
+#[derive(Deserialize)]
+struct StatsQuery {
+    days: Option<u32>,
+}
+
+async fn get_stats(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<StatsQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let days = query.days.unwrap_or(30).clamp(1, 36_500);
+    let stats = tokio::task::spawn_blocking(move || db.get_stats(days))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(stats))
+}
+
+#[cfg(test)]
+mod tests;
