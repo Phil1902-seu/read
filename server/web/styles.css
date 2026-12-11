@@ -773,6 +773,7 @@ details[open] summary { margin-bottom: 6px; }
   flex-direction: column;
   animation: fadeIn .18s ease;
 }
+#reader[hidden] { display: none; }
 .reader-top {
   display: flex;
   gap: 12px;

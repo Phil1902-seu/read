@@ -528,3 +528,13 @@ describe('TXT 目录规则异常路径', () => {
     assert.equal(h.el('ruleModal').hidden, false);
   });
 });
+
+describe('样式回归', () => {
+  it('阅读器覆盖层带 [hidden] 守卫，隐藏时不会被 display:flex 顶开', () => {
+    const css = fs.readFileSync(path.join(__dirname, 'styles.css'), 'utf8');
+    // #reader 是 fixed 全屏覆盖层且 display:flex，必须有 hidden 守卫，
+    // 否则页面加载后阅读器直接盖住管理台（0.2.0 的实际事故）
+    assert.match(css, /#reader\s*\{\s*[^}]*display:\s*flex/);
+    assert.match(css, /#reader\[hidden\]\s*\{\s*display:\s*none/);
+  });
+});
