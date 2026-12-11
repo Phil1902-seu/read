@@ -19,3 +19,7 @@
 # OS / Editor
 .DS_Store
 *.swp
+
+# Docker 构建产物
+/dist/
+/.docker-ctx/

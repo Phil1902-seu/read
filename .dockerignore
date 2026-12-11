@@ -1,0 +1,10 @@
+.git
+target
+fpk
+android
+harmony
+docs
+server/data
+server/sample-books
+**/*.rs.bk
+.DS_Store

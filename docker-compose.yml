@@ -1,0 +1,19 @@
+services:
+  read:
+    build: .
+    image: read-nas:0.2.1
+    container_name: read-nas
+    ports:
+      - "8080:8080"
+    volumes:
+      # 书库目录：EPUB / TXT / CBZ 放这里，扫描后入库（容器内只读即可）
+      - ./books:/books
+      # 运行数据：SQLite、封面、上传副本
+      - read-data:/data
+    environment:
+      # 可选：设置后 Web 与 API 均需 Bearer 令牌
+      READ_AUTH_TOKEN: ""
+    restart: unless-stopped
+
+volumes:
+  read-data:

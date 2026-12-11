@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# 免 Rust 工具链的镜像构建（用于 CI / 导出镜像 tar）：
+#   cargo build --release -p read-server && strip target/release/read-server
+#   install -D target/release/read-server .docker-ctx/read-server
+#   podman build -f Dockerfile.prebuilt -t read-nas:0.2.1 .docker-ctx
+# （独立上下文避开 .dockerignore 对 target/ 的排除）
+# 与 Dockerfile 多阶段构建产出一致，仅省去容器内编译步骤。
+# 服务无出站 HTTPS 请求，故运行镜像不安装额外软件包。
+
+FROM debian:bookworm-slim
+RUN mkdir -p /books /data && chown -R 10001:10001 /books /data
+COPY read-server /usr/local/bin/read-server
+
+ENV READ_LISTEN=0.0.0.0:8080 \
+    READ_BOOKS_DIR=/books \
+    READ_DATA_DIR=/data
+VOLUME ["/books", "/data"]
+EXPOSE 8080
+USER 10001
+ENTRYPOINT ["/usr/local/bin/read-server"]
