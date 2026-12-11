@@ -26,6 +26,11 @@ const state = {
   selected: new Set(),
   selectedBooks: new Set(),
   progressByBook: new Map(),
+  readingBooks: new Map(),
+  annotations: [],
+  annotationKind: '',
+  annotationBook: '',
+  bookAssigned: '',
   statsDays: 30,
 };
 
@@ -127,6 +132,7 @@ async function loadCoverImages(root = document) {
 function bookLookup(fingerprint) {
   return state.books.find((item) => item.fingerprint === fingerprint)
     || state.shelfBooks.find((item) => item.fingerprint === fingerprint)
+    || state.readingBooks.get(fingerprint)
     || null;
 }
 
@@ -159,6 +165,8 @@ function bookFilterParams() {
   if (state.bookQuery) params.set('q', state.bookQuery);
   if (state.bookFormat) params.set('format', state.bookFormat);
   if (state.bookSource) params.set('source', state.bookSource);
+  if (state.bookAssigned === 'assigned') params.set('assigned', 'true');
+  if (state.bookAssigned === 'unassigned') params.set('unassigned', 'true');
   return params;
 }
 
@@ -198,7 +206,7 @@ function renderBooks() {
   const grid = $('grid');
   if (!state.books.length) {
     grid.innerHTML = '';
-    const filtered = Boolean(state.bookQuery || state.bookFormat || state.bookSource);
+    const filtered = Boolean(state.bookQuery || state.bookFormat || state.bookSource || state.bookAssigned);
     $('status').textContent = filtered
       ? '没有匹配的书籍，试试调整搜索或筛选条件。'
       : '书库为空：上传 EPUB/TXT 或把文件放进 /books 后扫描。';
@@ -1658,17 +1666,157 @@ function renderRecent(sessions) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Reading progress & annotations                                      */
+/* ------------------------------------------------------------------ */
+
+async function ensureReadingBooks(fingerprints) {
+  const missing = [...new Set(fingerprints)]
+    .filter((fingerprint) => fingerprint && !bookLookup(fingerprint));
+  if (!missing.length) return;
+  const fetched = await Promise.all(missing.map((fingerprint) => (
+    api(`/books/${encodeURIComponent(fingerprint)}`).catch(() => null)
+  )));
+  for (const book of fetched) {
+    if (book && book.fingerprint) state.readingBooks.set(book.fingerprint, book);
+  }
+}
+
+function readingBookTitle(fingerprint) {
+  const book = bookLookup(fingerprint);
+  return book ? book.title : `未知书籍（${String(fingerprint || '').slice(0, 12)}…）`;
+}
+
+function anchorLabel(anchor) {
+  if (!anchor) return '';
+  if (anchor.chapter_title) return anchor.chapter_title;
+  if (typeof anchor.chapter_index === 'number') return `第 ${anchor.chapter_index + 1} 章`;
+  if (anchor.href) return String(anchor.href).split('/').pop() || '';
+  return '';
+}
+
+const ANNOTATION_KIND_LABELS = { bookmark: '书签', highlight: '划线' };
+
+async function loadReading() {
+  $('readingProgress').innerHTML = '<p class="status">正在加载阅读数据...</p>';
+  $('readingAnnotations').innerHTML = '<p class="status">正在加载标注...</p>';
+  try {
+    const data = await api('/sync/pull?since=0');
+    applyProgress(data.progress);
+    state.annotations = (data.annotations || []).filter((item) => !item.deleted_at);
+    await ensureReadingBooks([
+      ...(data.progress || []).map((entry) => entry.book_fingerprint),
+      ...state.annotations.map((item) => item.book_fingerprint),
+    ]);
+    populateAnnotationBooks();
+    renderReading();
+  } catch (err) {
+    $('readingProgress').innerHTML = `<p class="status">阅读数据加载失败：${escapeHtml(err.message)}</p>`;
+    $('readingAnnotations').innerHTML = '';
+  }
+}
+
+function populateAnnotationBooks() {
+  const select = $('annotationBookFilter');
+  const books = [...new Set(state.annotations.map((item) => item.book_fingerprint))]
+    .map((fingerprint) => ({ fingerprint, title: readingBookTitle(fingerprint) }))
+    .sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
+  if (!books.some((book) => book.fingerprint === state.annotationBook)) state.annotationBook = '';
+  select.innerHTML = ['<option value="">全部书籍</option>']
+    .concat(books.map((book) => `<option value="${escapeHtml(book.fingerprint)}">${escapeHtml(book.title)}</option>`))
+    .join('');
+  select.value = state.annotationBook;
+}
+
+function renderReading() {
+  renderReadingProgress();
+  renderAnnotations();
+}
+
+function renderReadingProgress() {
+  const entries = [...state.progressByBook.values()]
+    .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+  $('readingProgressCount').textContent = entries.length ? `${entries.length} 本` : '';
+  if (!entries.length) {
+    $('readingProgress').innerHTML = '<p class="status">还没有阅读进度。在阅读 App 中读书并同步后，这里会显示每本书的进度。</p>';
+    return;
+  }
+
+  $('readingProgress').innerHTML = entries.map((entry) => {
+    const fingerprint = entry.book_fingerprint;
+    const raw = entry.anchor ? Number(entry.anchor.progress) : NaN;
+    const pct = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0;
+    const book = bookLookup(fingerprint);
+    const device = entry.device_name || entry.device_id || '未知设备';
+    const chapter = anchorLabel(entry.anchor);
+    return `
+      <div class="reading-row ${book ? 'clickable' : ''}" ${book ? `data-reading-book="${escapeHtml(fingerprint)}"` : ''}>
+        <div class="reading-main">
+          <div class="reading-title">${escapeHtml(readingBookTitle(fingerprint))}${book && book.author ? `<span class="meta"> · ${escapeHtml(book.author)}</span>` : ''}</div>
+          <div class="progress-track" title="已读 ${Math.round(pct * 100)}%"><i style="width:${Math.max(2, pct * 100)}%"></i></div>
+          <div class="meta">${chapter ? `${escapeHtml(chapter)} · ` : ''}${escapeHtml(device)} · ${escapeHtml(fmtDateTime(entry.updated_at))}</div>
+        </div>
+        <div class="reading-pct">${Math.round(pct * 100)}%</div>
+      </div>
+    `;
+  }).join('');
+
+  $('readingProgress').querySelectorAll('[data-reading-book]').forEach((row) => {
+    row.addEventListener('click', () => openDrawer(row.dataset.readingBook));
+  });
+}
+
+function renderAnnotations() {
+  const all = state.annotations.slice()
+    .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+  const items = all.filter((item) => (
+    (!state.annotationKind || item.kind === state.annotationKind)
+    && (!state.annotationBook || item.book_fingerprint === state.annotationBook)
+  ));
+  $('readingAnnotationCount').textContent = items.length ? `${items.length} 条` : '';
+  if (!items.length) {
+    $('readingAnnotations').innerHTML = all.length
+      ? '<p class="status">当前筛选条件下没有标注。</p>'
+      : '<p class="status">还没有同步的标注。在阅读 App 中添加书签或划线后会同步到这里。</p>';
+    return;
+  }
+
+  $('readingAnnotations').innerHTML = items.map((item) => {
+    const book = bookLookup(item.book_fingerprint);
+    const chapter = anchorLabel(item.anchor_start);
+    const kind = ANNOTATION_KIND_LABELS[item.kind] || '标注';
+    const quote = item.quote ? `<blockquote>${escapeHtml(item.quote)}</blockquote>` : '';
+    const note = item.note ? `<p class="annotation-note">${escapeHtml(item.note)}</p>` : '';
+    return `
+      <div class="annotation-item ${book ? 'clickable' : ''}" ${book ? `data-reading-book="${escapeHtml(item.book_fingerprint)}"` : ''}>
+        <div class="annotation-head">
+          <span class="badge ${item.kind === 'highlight' ? 'upload' : ''}">${kind}</span>
+          <b class="annotation-book">${escapeHtml(readingBookTitle(item.book_fingerprint))}</b>
+          <span class="meta">${chapter ? `${escapeHtml(chapter)} · ` : ''}${escapeHtml(fmtDateTime(item.updated_at))}</span>
+        </div>
+        ${quote}
+        ${note}
+      </div>
+    `;
+  }).join('');
+
+  $('readingAnnotations').querySelectorAll('[data-reading-book]').forEach((row) => {
+    row.addEventListener('click', () => openDrawer(row.dataset.readingBook));
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
 
 function switchView(view) {
   document.querySelectorAll('#nav button').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
-  ['library', 'shelves', 'stats'].forEach((name) => { $(`view-${name}`).hidden = name !== view; });
+  ['library', 'shelves', 'reading', 'stats'].forEach((name) => { $(`view-${name}`).hidden = name !== view; });
   if (view === 'library') {
     loadProgress().then(() => { if (state.books.length) renderBooks(); });
     if (!state.books.length) loadBooks(true);
   }
   if (view === 'shelves') loadShelfData();
+  if (view === 'reading') loadReading();
   if (view === 'stats') loadStats();
 }
 
@@ -1703,6 +1851,10 @@ function init() {
   });
   $('sourceFilter').addEventListener('change', () => {
     state.bookSource = $('sourceFilter').value;
+    loadBooks(true);
+  });
+  $('assignFilter').addEventListener('change', () => {
+    state.bookAssigned = $('assignFilter').value;
     loadBooks(true);
   });
   $('sortSelect').addEventListener('change', () => {
@@ -1765,6 +1917,16 @@ function init() {
     loadStats();
   });
   $('statRefresh').addEventListener('click', loadStats);
+
+  $('readingRefresh').addEventListener('click', loadReading);
+  $('annotationKindFilter').addEventListener('change', () => {
+    state.annotationKind = $('annotationKindFilter').value;
+    renderAnnotations();
+  });
+  $('annotationBookFilter').addEventListener('change', () => {
+    state.annotationBook = $('annotationBookFilter').value;
+    renderAnnotations();
+  });
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;

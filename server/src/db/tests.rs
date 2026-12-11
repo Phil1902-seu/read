@@ -383,11 +383,11 @@
         })
         .unwrap();
 
-        let query = |sort, descending, source, unassigned| BookQuery {
+        let query = |sort, descending, source, shelf| BookQuery {
             text: None,
             format: None,
             source,
-            unassigned,
+            shelf,
             sort,
             descending,
             limit: 20,
@@ -399,7 +399,7 @@
                 BookSort::Title,
                 false,
                 BookSourceFilter::All,
-                false,
+                ShelfAssignment::All,
             ))
             .unwrap();
         let titles: Vec<&str> = by_title.iter().map(|book| book.title.as_str()).collect();
@@ -410,7 +410,7 @@
                 BookSort::Author,
                 false,
                 BookSourceFilter::All,
-                false,
+                ShelfAssignment::All,
             ))
             .unwrap();
         let authors: Vec<&str> = by_author
@@ -424,7 +424,7 @@
                 BookSort::Recent,
                 true,
                 BookSourceFilter::Upload,
-                false,
+                ShelfAssignment::All,
             ))
             .unwrap();
         assert_eq!(uploads.len(), 1);
@@ -435,19 +435,30 @@
                 BookSort::Recent,
                 true,
                 BookSourceFilter::All,
-                true,
+                ShelfAssignment::Unassigned,
             ))
             .unwrap();
         let unassigned_titles: Vec<&str> =
             unassigned.iter().map(|book| book.title.as_str()).collect();
         assert_eq!(unassigned_titles, ["Charlie", "Alpha"]);
 
+        let assigned = db
+            .query_books(&query(
+                BookSort::Recent,
+                true,
+                BookSourceFilter::All,
+                ShelfAssignment::Assigned,
+            ))
+            .unwrap();
+        let assigned_titles: Vec<&str> = assigned.iter().map(|book| book.title.as_str()).collect();
+        assert_eq!(assigned_titles, ["Bravo"]);
+
         assert_eq!(
             db.count_books(&query(
                 BookSort::Recent,
                 true,
                 BookSourceFilter::All,
-                false
+                ShelfAssignment::All
             ))
             .unwrap(),
             3
@@ -457,10 +468,20 @@
                 BookSort::Recent,
                 true,
                 BookSourceFilter::All,
-                true
+                ShelfAssignment::Unassigned
             ))
             .unwrap(),
             2
+        );
+        assert_eq!(
+            db.count_books(&query(
+                BookSort::Recent,
+                true,
+                BookSourceFilter::All,
+                ShelfAssignment::Assigned
+            ))
+            .unwrap(),
+            1
         );
 
         let _ = std::fs::remove_file(&tmp);

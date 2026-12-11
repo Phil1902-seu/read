@@ -5,7 +5,7 @@ use rusqlite::{params, OptionalExtension};
 
 use super::{
     now_millis, non_empty, row_to_summary, BookDetail, BookQuery, BookSort, BookSourceKind,
-    BookSummary, BookUpdatePatch, Database, DeleteOutcome, ExcludedBook,
+    BookSummary, BookUpdatePatch, Database, DeleteOutcome, ExcludedBook, ShelfAssignment,
 };
 
 impl Database {
@@ -103,6 +103,11 @@ impl Database {
             .map(|q| format!("%{q}%"));
         let fmt_str = query.format.map(|f| f.as_str().to_string());
         let source_str = query.source.as_str();
+        let shelf_code = match query.shelf {
+            ShelfAssignment::All => 0,
+            ShelfAssignment::Unassigned => 1,
+            ShelfAssignment::Assigned => 2,
+        };
 
         let order_by = match query.sort {
             BookSort::Recent => "updated_at",
@@ -118,10 +123,15 @@ impl Database {
             WHERE (?1 IS NULL OR title LIKE ?1 OR COALESCE(author, '') LIKE ?1)
               AND (?2 IS NULL OR format = ?2)
               AND (?3 IS NULL OR source_kind = ?3)
-              AND (?4 = 0 OR NOT EXISTS (
-                    SELECT 1 FROM shelf_items si
-                    WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
-              ))
+              AND (?4 = 0
+                   OR (?4 = 1 AND NOT EXISTS (
+                        SELECT 1 FROM shelf_items si
+                        WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
+                   ))
+                   OR (?4 = 2 AND EXISTS (
+                        SELECT 1 FROM shelf_items si
+                        WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
+                   )))
             ORDER BY {order_by} {direction}, title COLLATE NOCASE ASC
             LIMIT ?5 OFFSET ?6
             "#
@@ -133,7 +143,7 @@ impl Database {
                 pattern,
                 fmt_str,
                 source_str,
-                if query.unassigned { 1 } else { 0 },
+                shelf_code,
                 query.limit as i64,
                 query.offset as i64
             ],
@@ -152,6 +162,11 @@ impl Database {
             .map(|q| format!("%{q}%"));
         let fmt_str = query.format.map(|f| f.as_str().to_string());
         let source_str = query.source.as_str();
+        let shelf_code = match query.shelf {
+            ShelfAssignment::All => 0,
+            ShelfAssignment::Unassigned => 1,
+            ShelfAssignment::Assigned => 2,
+        };
         let total: i64 = conn.query_row(
             r#"
             SELECT COUNT(*)
@@ -159,17 +174,17 @@ impl Database {
             WHERE (?1 IS NULL OR title LIKE ?1 OR COALESCE(author, '') LIKE ?1)
               AND (?2 IS NULL OR format = ?2)
               AND (?3 IS NULL OR source_kind = ?3)
-              AND (?4 = 0 OR NOT EXISTS (
-                    SELECT 1 FROM shelf_items si
-                    WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
-              ))
+              AND (?4 = 0
+                   OR (?4 = 1 AND NOT EXISTS (
+                        SELECT 1 FROM shelf_items si
+                        WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
+                   ))
+                   OR (?4 = 2 AND EXISTS (
+                        SELECT 1 FROM shelf_items si
+                        WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
+                   )))
             "#,
-            params![
-                pattern,
-                fmt_str,
-                source_str,
-                if query.unassigned { 1 } else { 0 }
-            ],
+            params![pattern, fmt_str, source_str, shelf_code],
             |row| row.get(0),
         )?;
         Ok(total as usize)

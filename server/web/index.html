@@ -18,6 +18,7 @@
   <nav id="nav">
     <button data-view="library" class="active">书库管理</button>
     <button data-view="shelves">书架</button>
+    <button data-view="reading">阅读</button>
     <button data-view="stats">阅读统计</button>
   </nav>
   <div class="header-tools">
@@ -44,6 +45,11 @@
         <option value="">全部来源</option>
         <option value="books_ro">只读书库</option>
         <option value="upload">网页上传</option>
+      </select>
+      <select id="assignFilter" aria-label="书架归属筛选">
+        <option value="">全部归属</option>
+        <option value="assigned">已归类</option>
+        <option value="unassigned">未归类</option>
       </select>
       <select id="sortSelect" aria-label="排序方式">
         <option value="recent">最近入库</option>
@@ -93,6 +99,34 @@
       <div id="shelfBody">
         <p class="status">在左侧选择一个书架，或查看“未归类”书籍。</p>
       </div>
+    </div>
+  </section>
+
+  <section id="view-reading" hidden>
+    <div class="toolbar">
+      <select id="annotationKindFilter" aria-label="标注类型">
+        <option value="">全部类型</option>
+        <option value="bookmark">书签</option>
+        <option value="highlight">划线</option>
+      </select>
+      <select id="annotationBookFilter" aria-label="标注书籍">
+        <option value="">全部书籍</option>
+      </select>
+      <button id="readingRefresh" class="ghost small">刷新</button>
+    </div>
+    <div class="panel">
+      <div class="section-title">
+        阅读进度
+        <span id="readingProgressCount" class="count"></span>
+      </div>
+      <div id="readingProgress" class="reading-list"></div>
+    </div>
+    <div class="panel" style="margin-top:16px">
+      <div class="section-title">
+        标注
+        <span id="readingAnnotationCount" class="count"></span>
+      </div>
+      <div id="readingAnnotations" class="annotation-list"></div>
     </div>
   </section>
 

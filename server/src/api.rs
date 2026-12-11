@@ -20,7 +20,7 @@ use tracing::Level;
 
 use crate::db::{
     BookQuery, BookSort, BookSourceFilter, BookSourceKind, BookSummary, BookUpdatePatch, Database,
-    DeleteOutcome,
+    DeleteOutcome, ShelfAssignment,
 };
 use crate::scanner::{now_millis, scan_libraries_tracked, ScanProgress, ScanReport};
 
@@ -231,6 +231,7 @@ struct ListBooksQuery {
     sort: Option<String>,
     order: Option<String>,
     unassigned: Option<bool>,
+    assigned: Option<bool>,
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -255,11 +256,19 @@ impl ListBooksQuery {
             _ => !matches!(sort, BookSort::Title | BookSort::Author),
         };
 
+        let shelf = if self.unassigned.unwrap_or(false) {
+            ShelfAssignment::Unassigned
+        } else if self.assigned.unwrap_or(false) {
+            ShelfAssignment::Assigned
+        } else {
+            ShelfAssignment::All
+        };
+
         BookQuery {
             text: self.q.clone(),
             format,
             source,
-            unassigned: self.unassigned.unwrap_or(false),
+            shelf,
             sort,
             descending,
             limit: self.limit.unwrap_or(50).clamp(1, 500),

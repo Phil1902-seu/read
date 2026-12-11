@@ -324,6 +324,27 @@ async fn book_listing_supports_filters_and_counts() {
     assert_eq!(unassigned_count.status(), StatusCode::OK);
     let unassigned_count: serde_json::Value = json_body(unassigned_count).await;
     assert_eq!(unassigned_count["total"], 1);
+
+    let assigned = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books?assigned=true")
+        .body(Body::empty())
+        .unwrap();
+    let assigned = app.call(assigned).await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let assigned: Vec<BookSummary> = json_body(assigned).await;
+    assert_eq!(assigned.len(), 1);
+    assert_eq!(assigned[0].fingerprint, alpha.book.fingerprint);
+
+    let assigned_count = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books/count?assigned=true")
+        .body(Body::empty())
+        .unwrap();
+    let assigned_count = app.call(assigned_count).await;
+    assert_eq!(assigned_count.status(), StatusCode::OK);
+    let assigned_count: serde_json::Value = json_body(assigned_count).await;
+    assert_eq!(assigned_count["total"], 1);
 }
 
 #[tokio::test]

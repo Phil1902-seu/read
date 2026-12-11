@@ -288,6 +288,43 @@ summary { cursor: pointer; font-size: 14px; }
 .timeline-row .time { color: var(--muted); font-size: 12px; min-width: 132px; }
 .timeline-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Reading progress & annotations */
+.reading-list, .annotation-list { display: flex; flex-direction: column; }
+.reading-row {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.reading-row:last-child { border-bottom: none; }
+.reading-row.clickable, .annotation-item.clickable { cursor: pointer; }
+.reading-row.clickable:hover .reading-title { color: var(--accent); }
+.reading-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.reading-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading-title .meta { font-weight: 400; }
+.progress-track { height: 8px; border-radius: 4px; background: var(--bg); overflow: hidden; max-width: 520px; }
+.progress-track i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.reading-pct { font-size: 16px; font-weight: 700; min-width: 52px; text-align: right; color: var(--accent); }
+
+.annotation-item { padding: 10px 0; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; }
+.annotation-item:last-child { border-bottom: none; }
+.annotation-item.clickable:hover .annotation-book { color: var(--accent); }
+.annotation-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14px; }
+.annotation-book { font-weight: 600; }
+.annotation-item blockquote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.annotation-note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); white-space: pre-wrap; }
+
 /* Drawer / modals */
 #drawer {
   position: fixed;

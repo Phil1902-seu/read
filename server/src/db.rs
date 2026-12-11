@@ -59,14 +59,22 @@ impl BookSourceFilter {
     }
 }
 
+/// Restricts the library listing by whether a book is on a shelf.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShelfAssignment {
+    #[default]
+    All,
+    Assigned,
+    Unassigned,
+}
+
 /// Filtering, ordering and pagination options for the library listing.
 #[derive(Debug, Clone)]
 pub struct BookQuery {
     pub text: Option<String>,
     pub format: Option<BookFormat>,
     pub source: BookSourceFilter,
-    /// Only return books that are not referenced by any non-deleted shelf item.
-    pub unassigned: bool,
+    pub shelf: ShelfAssignment,
     pub sort: BookSort,
     pub descending: bool,
     pub limit: usize,
@@ -85,7 +93,7 @@ impl BookQuery {
             text: text.map(str::to_string),
             format,
             source: BookSourceFilter::All,
-            unassigned: false,
+            shelf: ShelfAssignment::All,
             sort: BookSort::Recent,
             descending: true,
             limit,
