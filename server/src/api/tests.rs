@@ -1,0 +1,238 @@
+use super::*;
+
+use axum::body::to_bytes;
+use axum::http::Request;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static TEST_ID: AtomicUsize = AtomicUsize::new(0);
+
+struct TestApp {
+    router: Router,
+    dir: PathBuf,
+    db: Database,
+}
+
+impl TestApp {
+    fn new(name: &str) -> Self {
+        let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "read_api_test_{name}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let books_dir = dir.join("books");
+        let uploads_dir = dir.join("uploads");
+        let covers_dir = dir.join("covers");
+        std::fs::create_dir_all(&books_dir).unwrap();
+        std::fs::create_dir_all(&uploads_dir).unwrap();
+        std::fs::create_dir_all(&covers_dir).unwrap();
+
+        let db = Database::open(&dir.join("read.db")).unwrap();
+        let state = Arc::new(AppState {
+            db: db.clone(),
+            books_dir,
+            uploads_dir,
+            covers_dir,
+            auth_token: None,
+        });
+        Self {
+            router: build_router(state),
+            dir,
+            db,
+        }
+    }
+
+    async fn call(&self, request: Request<Body>) -> Response {
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn upload(&self, name: &str, content: &[u8]) -> Response {
+        let boundary = "----readtestboundary";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/books/upload")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap();
+        self.call(request).await
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn json_body<T: serde::de::DeserializeOwned>(response: Response) -> T {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn upload_rejects_invalid_extension_and_path_traversal_and_dedups_rf1() {
+    let app = TestApp::new("upload");
+
+    let bad_ext = app.upload("malware.exe", b"not a book").await;
+    assert_eq!(bad_ext.status(), StatusCode::BAD_REQUEST);
+
+    let traversal = app.upload("../evil.txt", b"chapter").await;
+    assert_eq!(traversal.status(), StatusCode::BAD_REQUEST);
+
+    let created = app
+        .upload("novel.txt", "第一章\n正文内容".as_bytes())
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: UploadResponse = json_body(created).await;
+    assert!(!created.deduplicated);
+    assert_eq!(created.book.source_kind, BookSourceKind::Upload);
+    assert_eq!(created.book.title, "novel");
+
+    let duplicate = app
+        .upload("novel_copy.txt", "第一章\n正文内容".as_bytes())
+        .await;
+    assert_eq!(duplicate.status(), StatusCode::OK);
+    let duplicate: UploadResponse = json_body(duplicate).await;
+    assert!(duplicate.deduplicated);
+    assert_eq!(duplicate.book.fingerprint, created.book.fingerprint);
+}
+
+#[tokio::test]
+async fn metadata_patch_cover_put_and_delete_restore_flow() {
+    let app = TestApp::new("metadata");
+
+    let created = app.upload("novel.txt", "第一章\n正文内容".as_bytes()).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: UploadResponse = json_body(created).await;
+    let fingerprint = created.book.fingerprint.clone();
+
+    let patch = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/books/{fingerprint}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "title": "新书名", "description": "新简介" }).to_string(),
+        ))
+        .unwrap();
+    let patched = app.call(patch).await;
+    assert_eq!(patched.status(), StatusCode::OK);
+    let patched: BookSummary = json_body(patched).await;
+    assert_eq!(patched.title, "新书名");
+    assert_eq!(patched.description.as_deref(), Some("新简介"));
+
+    let png = b"\x89PNG\r\n\x1a\ncover".to_vec();
+    let cover = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/books/{fingerprint}/cover"))
+        .header(header::CONTENT_TYPE, "image/png")
+        .body(Body::from(png))
+        .unwrap();
+    let cover_res = app.call(cover).await;
+    assert_eq!(cover_res.status(), StatusCode::OK);
+
+    let read_cover = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/books/{fingerprint}/cover"))
+        .body(Body::empty())
+        .unwrap();
+    let read_cover = app.call(read_cover).await;
+    assert_eq!(read_cover.status(), StatusCode::OK);
+    assert_eq!(
+        read_cover
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("image/png")
+    );
+
+    // Index a read-only book, then delete it: it must land in the excluded list.
+    let ro_path = app.dir.join("books").join("ro.txt");
+    std::fs::write(&ro_path, "第一章 只读\n内容").unwrap();
+    let parsed = read_core::parser::parse_book_file(&ro_path).unwrap();
+    app.db
+        .upsert_book(
+            &parsed.metadata,
+            &ro_path.to_string_lossy(),
+            None,
+            BookSourceKind::BooksRo,
+            now_millis(),
+        )
+        .unwrap();
+    let ro_fingerprint = parsed.metadata.fingerprint.clone();
+
+    let delete = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/books/{ro_fingerprint}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.call(delete).await.status(), StatusCode::OK);
+
+    let excluded = Request::builder()
+        .method("GET")
+        .uri("/api/v1/excluded")
+        .body(Body::empty())
+        .unwrap();
+    let excluded = app.call(excluded).await;
+    assert_eq!(excluded.status(), StatusCode::OK);
+    let excluded: Vec<serde_json::Value> = json_body(excluded).await;
+    assert_eq!(excluded.len(), 1);
+    assert_eq!(excluded[0]["fingerprint"], ro_fingerprint.as_str());
+
+    let restore = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/books/{ro_fingerprint}/restore"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.call(restore).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn stats_endpoint_reports_reading_time() {
+    let app = TestApp::new("stats");
+    let payload = read_core::sync::SyncPayload {
+        reading_sessions: vec![read_core::sync::ReadingSession {
+            id: "s1".into(),
+            book_fingerprint: None,
+            is_local_only: true,
+            device_id: "phone".into(),
+            started_at: now_millis() - 1_000,
+            ended_at: now_millis(),
+            duration_ms: 42_000,
+            updated_at: now_millis(),
+        }],
+        ..Default::default()
+    };
+    let push = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sync/push")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+        .unwrap();
+    assert_eq!(app.call(push).await.status(), StatusCode::OK);
+
+    let stats = Request::builder()
+        .method("GET")
+        .uri("/api/v1/stats?days=30")
+        .body(Body::empty())
+        .unwrap();
+    let stats = app.call(stats).await;
+    assert_eq!(stats.status(), StatusCode::OK);
+    let stats: serde_json::Value = json_body(stats).await;
+    assert_eq!(stats["total_duration_ms"], 42_000);
+    assert_eq!(stats["session_count"], 1);
+    assert_eq!(stats["by_book"].as_array().unwrap().len(), 0);
+}
