@@ -1,5 +1,5 @@
 appname        = read
-version        = 0.2.1
+version        = 0.2.2
 display_name   = Read NAS
 desc           = 书库与阅读同步中心：EPUB / TXT / CBZ 网页上传管理、Web 在线阅读、TXT 目录规则自定义、书架整理、阅读进度与标注同步、阅读统计。书库文件存放在「应用文件 → books」共享目录。
 source         = thirdparty
@@ -12,4 +12,4 @@ checkport      = true
 service_port   = 8080
 desktop_uidir          = ui
 desktop_applaunchname  = read.Application
-changelog      = 修复阅读器覆盖层在页面加载时遮挡管理界面的问题；包含 0.2.0 的 Web 阅读器与 TXT 目录规则功能。
+changelog      = TXT 默认目录规则采用开源阅读 Legado 常用规则（支持 lookahead 自定义正则）；目录规则入口移至书籍抽屉「章节目录」内；包含 Web 阅读器与遮挡修复。
