@@ -10,6 +10,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use read_core::model::BookFormat;
+use read_core::parser::comic::read_comic_page;
 use read_core::parser::{parse_book_file, read_book_chapter};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -134,6 +135,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/books/:fingerprint/chapters/:index",
             get(get_chapter),
+        )
+        .route(
+            "/books/:fingerprint/pages/:index",
+            get(get_comic_page),
         )
         .route(
             "/books/:fingerprint/cover",
@@ -441,6 +446,38 @@ async fn get_chapter(
     }
 }
 
+async fn get_comic_page(
+    State(state): State<Arc<AppState>>,
+    Path((fingerprint, index)): Path<(String, usize)>,
+) -> Result<Response, StatusCode> {
+    let db = state.db.clone();
+    let book = tokio::task::spawn_blocking(move || db.get_book(&fingerprint))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    if book.summary.format != BookFormat::Comic {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let file_path = PathBuf::from(&book.summary.file_path);
+    if !file_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let (bytes, mime) = tokio::task::spawn_blocking(move || read_comic_page(&file_path, index))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+
+    let mut res = Response::new(Body::from(bytes));
+    if let Ok(value) = HeaderValue::from_str(&mime) {
+        res.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    Ok(res)
+}
+
 async fn get_cover(
     State(state): State<Arc<AppState>>,
     Path(fingerprint): Path<String>,
@@ -565,6 +602,7 @@ async fn upload_book(
     let fingerprint = parsed.metadata.fingerprint.clone();
     let covers_dir = state.covers_dir.clone();
     let db = state.db.clone();
+    std::fs::create_dir_all(&covers_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let result = tokio::task::spawn_blocking({
         let fingerprint = fingerprint.clone();

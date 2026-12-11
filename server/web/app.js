@@ -31,6 +31,7 @@ const state = {
   annotationKind: '',
   annotationBook: '',
   bookAssigned: '',
+  comicPageUrl: null,
   statsDays: 30,
 };
 
@@ -209,7 +210,7 @@ function renderBooks() {
     const filtered = Boolean(state.bookQuery || state.bookFormat || state.bookSource || state.bookAssigned);
     $('status').textContent = filtered
       ? '没有匹配的书籍，试试调整搜索或筛选条件。'
-      : '书库为空：上传 EPUB/TXT 或把文件放进 /books 后扫描。';
+      : '书库为空：上传 EPUB / TXT / CBZ 或把文件放进 /books 后扫描。';
     $('bookCount').textContent = '';
     $('loadMoreBtn').hidden = true;
     return;
@@ -585,6 +586,11 @@ function renderChapterDoc(doc) {
 async function previewChapter(index) {
   const book = state.editing;
   if (!book) return;
+  if (book.format === 'cbz') {
+    previewComicPage(index);
+    return;
+  }
+  releaseComicPage();
   $('preview').hidden = false;
   $('previewTitle').textContent = `章节预览 · ${book.title}`;
   $('previewBody').innerHTML = '<p class="status">正在加载章节...</p>';
@@ -595,6 +601,41 @@ async function previewChapter(index) {
     $('previewBody').scrollTop = 0;
   } catch (err) {
     $('previewBody').innerHTML = `<p class="status">章节加载失败：${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function releaseComicPage() {
+  if (state.comicPageUrl) {
+    URL.revokeObjectURL(state.comicPageUrl);
+    state.comicPageUrl = null;
+  }
+}
+
+function closePreview() {
+  $('preview').hidden = true;
+  releaseComicPage();
+}
+
+async function previewComicPage(index) {
+  const book = state.editing;
+  if (!book) return;
+  releaseComicPage();
+  $('preview').hidden = false;
+  const chapter = state.editingChapters[index];
+  const pageTitle = chapter?.title || `第 ${index + 1} 页`;
+  $('previewTitle').textContent = `漫画预览 · ${book.title}`;
+  $('previewBody').innerHTML = '<p class="status">正在加载页面...</p>';
+  try {
+    const response = await api(`/books/${encodeURIComponent(book.fingerprint)}/pages/${index}`);
+    const blob = await response.blob();
+    if (!state.editing || state.editing.fingerprint !== book.fingerprint || $('preview').hidden) return;
+    state.comicPageUrl = URL.createObjectURL(blob);
+    $('previewTitle').textContent = `${pageTitle} · ${book.title}`;
+    $('previewBody').innerHTML = `<div class="comic-page"><img src="${state.comicPageUrl}" alt="${escapeHtml(pageTitle)}" /></div>`;
+    $('previewBody').scrollTop = 0;
+  } catch (err) {
+    if (!state.editing || state.editing.fingerprint !== book.fingerprint) return;
+    $('previewBody').innerHTML = `<p class="status">页面加载失败：${escapeHtml(err.message)}</p>`;
   }
 }
 
@@ -1689,6 +1730,7 @@ function readingBookTitle(fingerprint) {
 function anchorLabel(anchor) {
   if (!anchor) return '';
   if (anchor.chapter_title) return anchor.chapter_title;
+  if (typeof anchor.page_index === 'number') return `第 ${anchor.page_index + 1} 页`;
   if (typeof anchor.chapter_index === 'number') return `第 ${anchor.chapter_index + 1} 章`;
   if (anchor.href) return String(anchor.href).split('/').pop() || '';
   return '';
@@ -1909,8 +1951,8 @@ function init() {
   $('pickerCancel').addEventListener('click', () => closePicker(null));
   $('picker').addEventListener('click', (event) => { if (event.target.id === 'picker') closePicker(null); });
 
-  $('previewClose').addEventListener('click', () => { $('preview').hidden = true; });
-  $('preview').addEventListener('click', (event) => { if (event.target.id === 'preview') $('preview').hidden = true; });
+  $('previewClose').addEventListener('click', closePreview);
+  $('preview').addEventListener('click', (event) => { if (event.target.id === 'preview') closePreview(); });
 
   $('statRange').addEventListener('change', () => {
     state.statsDays = Number($('statRange').value) || 30;
@@ -1930,7 +1972,7 @@ function init() {
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (!$('preview').hidden) { $('preview').hidden = true; return; }
+    if (!$('preview').hidden) { closePreview(); return; }
     if (!$('picker').hidden) { closePicker(null); return; }
     if (!$('drawer').hidden) closeDrawer();
   });

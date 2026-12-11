@@ -1,3 +1,4 @@
+pub mod comic;
 pub mod content;
 pub mod epub;
 pub mod txt;
@@ -13,7 +14,8 @@ pub struct ParsedBook {
     pub cover_bytes: Option<(Vec<u8>, String)>,
 }
 
-/// Parses an EPUB or TXT book file from disk, returning its metadata, chapters, and optional cover image.
+/// Parses an EPUB, TXT, or CBZ comic file from disk, returning its metadata,
+/// chapters/pages, and optional cover image.
 pub fn parse_book_file(path: &Path) -> Result<ParsedBook> {
     let ext = path
         .extension()
@@ -34,13 +36,15 @@ pub fn parse_book_file(path: &Path) -> Result<ParsedBook> {
     match format {
         BookFormat::Epub => epub::parse_epub(path, fingerprint, file_size, fallback_title),
         BookFormat::Txt => txt::parse_txt(path, fingerprint, file_size, fallback_title),
+        BookFormat::Comic => comic::parse_comic(path, fingerprint, file_size, fallback_title),
     }
 }
 
-/// Reads and structures a single chapter from an EPUB or TXT file on disk.
+/// Reads and structures a single chapter from an EPUB/TXT file, or one page
+/// from a CBZ comic, on disk.
 ///
-/// Tracks are addressed by their spine index (EPUB) or detected chapter index (TXT)
-/// as listed by [`parse_book_file`].
+/// Tracks are addressed by their spine index (EPUB), detected chapter index
+/// (TXT), or natural page order (CBZ) as listed by [`parse_book_file`].
 pub fn read_book_chapter(path: &Path, chapter_index: usize) -> Result<ChapterDocument> {
     let ext = path
         .extension()
@@ -55,6 +59,7 @@ pub fn read_book_chapter(path: &Path, chapter_index: usize) -> Result<ChapterDoc
             let chapters = txt::detect_txt_chapters(&text);
             content::parse_txt_chapter(&text, &chapters, chapter_index)
         }
+        Some(BookFormat::Comic) => comic::read_comic_page_doc(path, chapter_index),
         None => Err(CoreError::InvalidFormat(format!(
             "unsupported extension: {ext}"
         ))),

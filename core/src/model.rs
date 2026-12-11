@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 pub enum BookFormat {
     Epub,
     Txt,
+    /// ZIP-packaged image comic (`.cbz`).
+    #[serde(rename = "cbz")]
+    Comic,
 }
 
 impl BookFormat {
@@ -12,6 +15,7 @@ impl BookFormat {
         match ext.to_ascii_lowercase().as_str() {
             "epub" => Some(Self::Epub),
             "txt" => Some(Self::Txt),
+            "cbz" => Some(Self::Comic),
             _ => None,
         }
     }
@@ -20,6 +24,7 @@ impl BookFormat {
         match self {
             Self::Epub => "epub",
             Self::Txt => "txt",
+            Self::Comic => "cbz",
         }
     }
 }
@@ -119,12 +124,20 @@ pub enum PositionAnchor {
         chapter_title: Option<String>,
         progress: f64,
     },
+    /// Anchor inside a CBZ comic, addressed by page index in natural order.
+    Comic {
+        page_index: usize,
+        page_locator: Option<String>,
+        progress: f64,
+    },
 }
 
 impl PositionAnchor {
     pub fn progress(&self) -> f64 {
         match self {
-            Self::Epub { progress, .. } | Self::Txt { progress, .. } => *progress,
+            Self::Epub { progress, .. }
+            | Self::Txt { progress, .. }
+            | Self::Comic { progress, .. } => *progress,
         }
     }
 }

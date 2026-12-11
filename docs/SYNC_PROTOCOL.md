@@ -37,6 +37,21 @@
 
 - `byte_offset` 始终指向**净化前的源文本**，因此开关净化规则、修改字体字号后仍能稳定跳转。
 
+### CBZ 漫画锚点
+
+```json
+{
+  "format": "comic",
+  "page_index": 18,
+  "page_locator": "第02卷/019.jpg",
+  "progress": 0.1525
+}
+```
+
+- `page_index` 使用服务端按文件名自然排序后的页面序号，从 0 开始。
+- `page_locator` 记录压缩包内页面路径，便于在文件名变化时做兜底匹配。
+- 漫画页面尺寸固定，`page_index` 本身即可稳定还原位置。
+
 ---
 
 ## 2. 同步数据模型
@@ -174,9 +189,10 @@
 | `GET` | `/api/v1/books/count` | 按相同筛选条件返回书库总数（`{"total": N}`） |
 | `POST` | `/api/v1/books/scan` | 异步启动 `/books` 与 `/data/uploads/` 扫描，立即返回 `202`；同一时间只允许一个扫描任务 |
 | `GET` | `/api/v1/books/scan/status` | 查询扫描状态：`running`、`started_at`/`finished_at`、实时 `progress`、`last_report` 与 `error` |
-| `POST` | `/api/v1/books/upload` | Multipart 上传 `.epub`/`.txt`，按 `rf1` 去重 |
-| `GET` | `/api/v1/books/{fingerprint}` | 获取单本书元数据与章节信息 |
-| `GET` | `/api/v1/books/{fingerprint}/chapters/{index}` | 获取单章结构化正文 `ChapterDocument`，用于校验解析或网页预览 |
+| `POST` | `/api/v1/books/upload` | Multipart 上传 `.epub`/`.txt`/`.cbz`，按 `rf1` 去重 |
+| `GET` | `/api/v1/books/{fingerprint}` | 获取单本书元数据与章节/页面信息 |
+| `GET` | `/api/v1/books/{fingerprint}/chapters/{index}` | 获取单章结构化正文 `ChapterDocument`；漫画返回单页图片块 |
+| `GET` | `/api/v1/books/{fingerprint}/pages/{index}` | 获取 CBZ 漫画单页图片二进制（带 `Content-Type`） |
 | `PATCH` | `/api/v1/books/{fingerprint}` | 修改书名/作者/简介/语言 |
 | `PUT` | `/api/v1/books/{fingerprint}/cover` | 上传/更换封面（`Content-Type: image/*`） |
 | `GET` | `/api/v1/books/{fingerprint}/cover` | 获取封面图片 |
@@ -193,11 +209,12 @@
 | 参数 | 取值 | 说明 |
 | :--- | :--- | :--- |
 | `q` | 任意文本 | 模糊匹配书名或作者 |
-| `format` | `epub` / `txt` | 按格式过滤 |
+| `format` | `epub` / `txt` / `cbz` | 按格式过滤 |
 | `source` | `books_ro` / `upload` | 按来源过滤 |
 | `sort` | `recent` / `title` / `author` / `size` | 排序字段，默认 `recent` |
 | `order` | `asc` / `desc` | 排序方向；`recent`/`size` 默认 `desc`，`title`/`author` 默认 `asc` |
 | `unassigned` | `true` / `false` | 仅返回未被任何书架条目引用的书籍 |
+| `assigned` | `true` / `false` | 仅返回已被书架条目引用的书籍 |
 | `limit` | `1..500` | 单页数量，默认 50 |
 | `offset` | 非负整数 | 偏移量 |
 

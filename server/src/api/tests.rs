@@ -498,3 +498,60 @@ async fn chapter_endpoint_returns_structured_content() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
 }
+
+#[tokio::test]
+async fn comic_upload_lists_pages_and_serves_page_bytes() {
+    use std::io::Write;
+
+    let app = TestApp::new("comic");
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("10.png", opts).unwrap();
+        zip.write_all(b"TEN").unwrap();
+        zip.start_file("2.png", opts).unwrap();
+        zip.write_all(b"TWO").unwrap();
+        zip.finish().unwrap();
+    }
+    let bytes = cursor.into_inner();
+
+    let uploaded = app.upload("comic.cbz", &bytes).await;
+    assert_eq!(uploaded.status(), StatusCode::CREATED);
+    let uploaded: UploadResponse = json_body(uploaded).await;
+    assert_eq!(uploaded.book.format, BookFormat::Comic);
+    assert!(uploaded.book.has_cover);
+    let fingerprint = uploaded.book.fingerprint;
+
+    let detail = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/books/{fingerprint}"))
+        .body(Body::empty())
+        .unwrap();
+    let detail = app.call(detail).await;
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail: serde_json::Value = json_body(detail).await;
+    let chapters = detail["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0]["locator"], "2.png");
+    assert_eq!(chapters[0]["title"], "第 1 页");
+
+    let page = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/books/{fingerprint}/pages/1"))
+        .body(Body::empty())
+        .unwrap();
+    let page = app.call(page).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CONTENT_TYPE], "image/png");
+    let body = to_bytes(page.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&body[..], b"TEN");
+
+    let missing = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/books/{fingerprint}/pages/99"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.call(missing).await.status(), StatusCode::NOT_FOUND);
+}

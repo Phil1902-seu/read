@@ -325,6 +325,9 @@ summary { cursor: pointer; font-size: 14px; }
 }
 .annotation-note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); white-space: pre-wrap; }
 
+.comic-page { display: flex; justify-content: center; }
+.comic-page img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
+
 /* Drawer / modals */
 #drawer {
   position: fixed;

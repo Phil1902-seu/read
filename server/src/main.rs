@@ -30,6 +30,7 @@ async fn main() {
     let covers_dir = data_dir.join("covers");
     let uploads_dir = data_dir.join("uploads");
     let _ = std::fs::create_dir_all(&uploads_dir);
+    let _ = std::fs::create_dir_all(&covers_dir);
     let db = Database::open(&db_path).expect("failed to open SQLite database");
 
     if std::env::var("READ_SCAN_ON_START").as_deref() != Ok("false") {
