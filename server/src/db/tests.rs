@@ -1,6 +1,6 @@
     use super::*;
     use read_core::model::{BookFormat, BookMetadata, PositionAnchor};
-    use read_core::sync::{ReadingProgress, ReadingSession, ShelfFolder, SyncPayload};
+    use read_core::sync::{ReadingProgress, ReadingSession, ShelfFolder, ShelfItem, SyncPayload};
 
     #[test]
     fn sync_push_and_pull_respects_timestamps() {
@@ -83,6 +83,10 @@
         assert_eq!(stats.total_duration_ms, 90_000);
         assert_eq!(stats.by_book.len(), 1);
         assert_eq!(stats.by_book[0].duration_ms, 60_000);
+        assert_eq!(stats.daily.len(), 30);
+        assert_eq!(stats.recent.len(), 2);
+        assert_eq!(stats.recent[0].id, "s-loc");
+        assert!(stats.recent[0].is_local_only);
 
         let pulled = db.pull_sync(0).unwrap();
         let local = pulled
@@ -252,5 +256,153 @@
         let b = pulled.shelf_folders.iter().find(|f| f.id == "fB").unwrap();
         assert_eq!(a.parent_folder_id.as_deref(), Some("fB"));
         assert_eq!(b.parent_folder_id, None);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn book_query_supports_sort_source_and_unassigned_counts() {
+        let tmp = std::env::temp_dir().join("read_test_book_query.db");
+        let _ = std::fs::remove_file(&tmp);
+        let db = Database::open(&tmp).unwrap();
+
+        fn meta(
+            fingerprint: &str,
+            title: &str,
+            author: &str,
+            size: u64,
+        ) -> BookMetadata {
+            BookMetadata {
+                fingerprint: fingerprint.into(),
+                format: BookFormat::Txt,
+                title: title.into(),
+                author: Some(author.into()),
+                description: None,
+                language: None,
+                file_size: size,
+                has_cover: false,
+                chapters: vec![],
+            }
+        }
+
+        db.upsert_book(
+            &meta("rf1:10:aaa", "Alpha", "Amy", 10),
+            "/books/alpha.txt",
+            None,
+            BookSourceKind::BooksRo,
+            100,
+        )
+        .unwrap();
+        db.upsert_book(
+            &meta("rf1:20:bbb", "Bravo", "Zed", 20),
+            "/uploads/bravo.txt",
+            None,
+            BookSourceKind::Upload,
+            300,
+        )
+        .unwrap();
+        db.upsert_book(
+            &meta("rf1:30:ccc", "Charlie", "Bob", 30),
+            "/books/charlie.txt",
+            None,
+            BookSourceKind::BooksRo,
+            200,
+        )
+        .unwrap();
+
+        db.push_sync(&SyncPayload {
+            shelf_items: vec![ShelfItem {
+                id: "item-bravo".into(),
+                shelf_id: "shelf-1".into(),
+                folder_id: None,
+                book_fingerprint: "rf1:20:bbb".into(),
+                sort_order: 0,
+                created_at: 300,
+                updated_at: 300,
+                deleted_at: None,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let query = |sort, descending, source, unassigned| BookQuery {
+            text: None,
+            format: None,
+            source,
+            unassigned,
+            sort,
+            descending,
+            limit: 20,
+            offset: 0,
+        };
+
+        let by_title = db
+            .query_books(&query(
+                BookSort::Title,
+                false,
+                BookSourceFilter::All,
+                false,
+            ))
+            .unwrap();
+        let titles: Vec<&str> = by_title.iter().map(|book| book.title.as_str()).collect();
+        assert_eq!(titles, ["Alpha", "Bravo", "Charlie"]);
+
+        let by_author = db
+            .query_books(&query(
+                BookSort::Author,
+                false,
+                BookSourceFilter::All,
+                false,
+            ))
+            .unwrap();
+        let authors: Vec<&str> = by_author
+            .iter()
+            .map(|book| book.author.as_deref().unwrap_or(""))
+            .collect();
+        assert_eq!(authors, ["Amy", "Bob", "Zed"]);
+
+        let uploads = db
+            .query_books(&query(
+                BookSort::Recent,
+                true,
+                BookSourceFilter::Upload,
+                false,
+            ))
+            .unwrap();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].title, "Bravo");
+
+        let unassigned = db
+            .query_books(&query(
+                BookSort::Recent,
+                true,
+                BookSourceFilter::All,
+                true,
+            ))
+            .unwrap();
+        let unassigned_titles: Vec<&str> =
+            unassigned.iter().map(|book| book.title.as_str()).collect();
+        assert_eq!(unassigned_titles, ["Charlie", "Alpha"]);
+
+        assert_eq!(
+            db.count_books(&query(
+                BookSort::Recent,
+                true,
+                BookSourceFilter::All,
+                false
+            ))
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            db.count_books(&query(
+                BookSort::Recent,
+                true,
+                BookSourceFilter::All,
+                true
+            ))
+            .unwrap(),
+            2
+        );
+
         let _ = std::fs::remove_file(&tmp);
     }

@@ -34,6 +34,66 @@ impl BookSourceKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookSort {
+    Recent,
+    Title,
+    Author,
+    Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookSourceFilter {
+    All,
+    BooksRo,
+    Upload,
+}
+
+impl BookSourceFilter {
+    fn as_str(&self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::BooksRo => Some("books_ro"),
+            Self::Upload => Some("upload"),
+        }
+    }
+}
+
+/// Filtering, ordering and pagination options for the library listing.
+#[derive(Debug, Clone)]
+pub struct BookQuery {
+    pub text: Option<String>,
+    pub format: Option<BookFormat>,
+    pub source: BookSourceFilter,
+    /// Only return books that are not referenced by any non-deleted shelf item.
+    pub unassigned: bool,
+    pub sort: BookSort,
+    pub descending: bool,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+impl BookQuery {
+    #[cfg(test)]
+    pub fn simple(
+        text: Option<&str>,
+        format: Option<BookFormat>,
+        limit: usize,
+        offset: usize,
+    ) -> Self {
+        Self {
+            text: text.map(str::to_string),
+            format,
+            source: BookSourceFilter::All,
+            unassigned: false,
+            sort: BookSort::Recent,
+            descending: true,
+            limit,
+            offset,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookSummary {
     pub fingerprint: String,
@@ -94,11 +154,23 @@ pub struct BookStat {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RecentSession {
+    pub id: String,
+    pub book_fingerprint: Option<String>,
+    pub title: Option<String>,
+    pub is_local_only: bool,
+    pub device_id: String,
+    pub started_at: i64,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct StatsSummary {
     pub total_duration_ms: i64,
     pub session_count: i64,
     pub daily: Vec<DailyStat>,
     pub by_book: Vec<BookStat>,
+    pub recent: Vec<RecentSession>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -1,9 +1,11 @@
-use read_core::model::{BookFormat, BookMetadata, ChapterInfo};
+use read_core::model::{BookMetadata, ChapterInfo};
+#[cfg(test)]
+use read_core::model::BookFormat;
 use rusqlite::{params, OptionalExtension};
 
 use super::{
-    now_millis, non_empty, row_to_summary, BookDetail, BookSourceKind, BookSummary,
-    BookUpdatePatch, Database, DeleteOutcome, ExcludedBook,
+    now_millis, non_empty, row_to_summary, BookDetail, BookQuery, BookSort, BookSourceKind,
+    BookSummary, BookUpdatePatch, Database, DeleteOutcome, ExcludedBook,
 };
 
 impl Database {
@@ -80,6 +82,7 @@ impl Database {
         tx.commit()
     }
 
+    #[cfg(test)]
     pub fn list_books(
         &self,
         query: Option<&str>,
@@ -87,29 +90,89 @@ impl Database {
         limit: usize,
         offset: usize,
     ) -> rusqlite::Result<Vec<BookSummary>> {
+        self.query_books(&BookQuery::simple(query, format, limit, offset))
+    }
+
+    pub fn query_books(&self, query: &BookQuery) -> rusqlite::Result<Vec<BookSummary>> {
         let conn = self.conn.lock().unwrap();
         let pattern = query
+            .text
+            .as_deref()
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(|q| format!("%{q}%"));
-        let fmt_str = format.map(|f| f.as_str().to_string());
+        let fmt_str = query.format.map(|f| f.as_str().to_string());
+        let source_str = query.source.as_str();
 
-        let mut stmt = conn.prepare(
+        let order_by = match query.sort {
+            BookSort::Recent => "updated_at",
+            BookSort::Title => "title COLLATE NOCASE",
+            BookSort::Author => "COALESCE(author, '') COLLATE NOCASE",
+            BookSort::Size => "file_size",
+        };
+        let direction = if query.descending { "DESC" } else { "ASC" };
+        let sql = format!(
             r#"
             SELECT fingerprint, format, title, author, description, language, file_size, has_cover, file_path, source_kind, updated_at
             FROM books
             WHERE (?1 IS NULL OR title LIKE ?1 OR COALESCE(author, '') LIKE ?1)
               AND (?2 IS NULL OR format = ?2)
-            ORDER BY updated_at DESC, title ASC
-            LIMIT ?3 OFFSET ?4
-            "#,
-        )?;
+              AND (?3 IS NULL OR source_kind = ?3)
+              AND (?4 = 0 OR NOT EXISTS (
+                    SELECT 1 FROM shelf_items si
+                    WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
+              ))
+            ORDER BY {order_by} {direction}, title COLLATE NOCASE ASC
+            LIMIT ?5 OFFSET ?6
+            "#
+        );
 
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            params![pattern, fmt_str, limit as i64, offset as i64],
+            params![
+                pattern,
+                fmt_str,
+                source_str,
+                if query.unassigned { 1 } else { 0 },
+                query.limit as i64,
+                query.offset as i64
+            ],
             row_to_summary,
         )?;
         rows.collect()
+    }
+
+    pub fn count_books(&self, query: &BookQuery) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let pattern = query
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| format!("%{q}%"));
+        let fmt_str = query.format.map(|f| f.as_str().to_string());
+        let source_str = query.source.as_str();
+        let total: i64 = conn.query_row(
+            r#"
+            SELECT COUNT(*)
+            FROM books
+            WHERE (?1 IS NULL OR title LIKE ?1 OR COALESCE(author, '') LIKE ?1)
+              AND (?2 IS NULL OR format = ?2)
+              AND (?3 IS NULL OR source_kind = ?3)
+              AND (?4 = 0 OR NOT EXISTS (
+                    SELECT 1 FROM shelf_items si
+                    WHERE si.book_fingerprint = books.fingerprint AND si.deleted_at IS NULL
+              ))
+            "#,
+            params![
+                pattern,
+                fmt_str,
+                source_str,
+                if query.unassigned { 1 } else { 0 }
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(total as usize)
     }
 
     pub fn get_book(&self, fingerprint: &str) -> rusqlite::Result<Option<BookDetail>> {

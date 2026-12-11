@@ -1,18 +1,36 @@
+const UNASSIGNED = '__unassigned__';
+const PAGE_SIZE = 50;
+
 const state = {
   token: localStorage.getItem('read_token') || '',
   books: [],
+  bookTotal: 0,
+  loadSeq: 0,
+  bookQuery: '',
+  bookFormat: '',
+  bookSource: '',
+  bookSort: 'recent',
   excluded: [],
   shelves: [],
   folders: [],
   items: [],
+  shelfBooks: [],
+  unassignedBooks: [],
+  unassignedTotal: 0,
   activeShelfId: null,
+  activeFolderId: null,
   editing: null,
+  editingChapters: [],
 };
 
 const $ = (id) => document.getElementById(id);
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (s) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
+}
+
+function newId() {
+  return (crypto.randomUUID && crypto.randomUUID()) || `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function toast(message) {
@@ -30,11 +48,31 @@ function fmtDuration(ms) {
   return hours ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`;
 }
 
+function fmtSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  return `${Math.max(0, Math.round(value / 1024))} KB`;
+}
+
+function fmtDateTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 async function api(path, options = {}) {
   const headers = Object.assign({}, options.headers || {});
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   const res = await fetch(`/api/v1${path}`, Object.assign({}, options, { headers }));
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body && body.error) detail = body.error;
+    } catch (_) { /* ignore non-JSON errors */ }
+    throw new Error(detail);
+  }
   const type = res.headers.get('content-type') || '';
   return type.includes('application/json') ? res.json() : res;
 }
@@ -47,59 +85,146 @@ async function pushSync(payload) {
   });
 }
 
+const coverCache = new Map();
+
 function bookCover(book) {
-  return book.has_cover
-    ? `<img src="/api/v1/books/${encodeURIComponent(book.fingerprint)}/cover" alt="" loading="lazy" />`
-    : escapeHtml(book.format.toUpperCase());
+  if (!book.has_cover) return escapeHtml(String(book.format || '').toUpperCase());
+  const src = `/api/v1/books/${encodeURIComponent(book.fingerprint)}/cover`;
+  // The browser does not attach the Bearer token to <img> requests, so when
+  // auth is enabled we fetch covers explicitly and swap in blob URLs.
+  return state.token
+    ? `<img data-cover="${escapeHtml(book.fingerprint)}" alt="" loading="lazy" />`
+    : `<img src="${src}" alt="" loading="lazy" />`;
 }
 
-async function loadBooks(query = '') {
-  const url = query ? `/books?q=${encodeURIComponent(query)}` : '/books';
-  state.books = await api(url);
-  renderBooks();
+async function loadCoverImages(root = document) {
+  const images = root.querySelectorAll('img[data-cover]');
+  for (const img of images) {
+    const fingerprint = img.dataset.cover;
+    if (!fingerprint) continue;
+    if (coverCache.has(fingerprint)) {
+      img.src = coverCache.get(fingerprint);
+      continue;
+    }
+    try {
+      const response = await api(`/books/${encodeURIComponent(fingerprint)}/cover`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      coverCache.set(fingerprint, url);
+      img.src = url;
+    } catch (_) {
+      img.replaceWith(document.createTextNode('封面'));
+    }
+  }
+}
+
+function bookLookup(fingerprint) {
+  return state.books.find((item) => item.fingerprint === fingerprint)
+    || state.shelfBooks.find((item) => item.fingerprint === fingerprint)
+    || null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Library                                                             */
+/* ------------------------------------------------------------------ */
+
+function bookFilterParams() {
+  const params = new URLSearchParams();
+  if (state.bookQuery) params.set('q', state.bookQuery);
+  if (state.bookFormat) params.set('format', state.bookFormat);
+  if (state.bookSource) params.set('source', state.bookSource);
+  return params;
+}
+
+async function loadBooks(reset = true) {
+  const seq = ++state.loadSeq;
+  const offset = reset ? 0 : state.books.length;
+  const params = bookFilterParams();
+  params.set('sort', state.bookSort);
+  params.set('limit', String(PAGE_SIZE));
+  params.set('offset', String(offset));
+  const countParams = bookFilterParams();
+
+  if (reset) {
+    $('status').textContent = '正在加载书库...';
+  }
+  $('loadMoreBtn').disabled = true;
+
+  try {
+    const [books, count] = await Promise.all([
+      api(`/books?${params.toString()}`),
+      reset ? api(`/books/count?${countParams.toString()}`) : Promise.resolve({ total: state.bookTotal }),
+    ]);
+    if (seq !== state.loadSeq) return;
+    state.books = reset ? books : state.books.concat(books);
+    state.bookTotal = count.total;
+    renderBooks();
+  } catch (err) {
+    if (seq === state.loadSeq) $('status').textContent = `加载失败：${err.message}`;
+  } finally {
+    if (seq === state.loadSeq) $('loadMoreBtn').disabled = false;
+  }
 }
 
 function renderBooks() {
   const grid = $('grid');
   if (!state.books.length) {
     grid.innerHTML = '';
-    $('status').textContent = '书库为空：上传 EPUB/TXT 或把文件放进 /books 后扫描。';
+    const filtered = Boolean(state.bookQuery || state.bookFormat || state.bookSource);
+    $('status').textContent = filtered
+      ? '没有匹配的书籍，试试调整搜索或筛选条件。'
+      : '书库为空：上传 EPUB/TXT 或把文件放进 /books 后扫描。';
+    $('bookCount').textContent = '';
+    $('loadMoreBtn').hidden = true;
     return;
   }
-  $('status').textContent = `共 ${state.books.length} 本书`;
+
+  $('status').textContent = `已显示 ${state.books.length} / 共 ${state.bookTotal} 本`;
+  $('bookCount').textContent = `共 ${state.bookTotal} 本`;
+  $('loadMoreBtn').hidden = state.books.length >= state.bookTotal;
+
   grid.innerHTML = state.books.map((book) => `
-    <div class="card" data-fp="${escapeHtml(book.fingerprint)}">
+    <article class="card" data-fp="${escapeHtml(book.fingerprint)}">
       <div class="cover">${bookCover(book)}</div>
-      <div class="title">${escapeHtml(book.title)}</div>
-      <div class="meta">${escapeHtml(book.author || '未知作者')} · ${book.format.toUpperCase()} · ${(book.file_size / 1024).toFixed(0)} KB</div>
-      <div><span class="badge ${book.source_kind === 'upload' ? 'upload' : ''}">${book.source_kind === 'upload' ? '已上传' : '只读书库'}</span></div>
-    </div>
+      <div class="title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</div>
+      <div class="meta">${escapeHtml(book.author || '未知作者')}</div>
+      <div class="card-foot">
+        <span class="badge ${book.source_kind === 'upload' ? 'upload' : ''}">${book.source_kind === 'upload' ? '已上传' : '只读书库'}</span>
+        <span class="meta">${String(book.format || '').toUpperCase()} · ${fmtSize(book.file_size)}</span>
+      </div>
+    </article>
   `).join('');
+
   grid.querySelectorAll('.card').forEach((card) => {
     card.addEventListener('click', () => openDrawer(card.dataset.fp));
   });
+  loadCoverImages(grid);
 }
 
 async function loadExcluded() {
-  state.excluded = await api('/excluded');
-  $('excludedCount').textContent = state.excluded.length;
-  $('excludedList').innerHTML = state.excluded.length
-    ? state.excluded.map((item) => `
-      <div class="row">
-        <span class="grow" title="${escapeHtml(item.file_path)}">${escapeHtml(item.title)}</span>
-        <span class="meta">${escapeHtml(item.file_path)}</span>
-        <button class="ghost" data-restore="${escapeHtml(item.fingerprint)}">恢复</button>
-      </div>`).join('')
-    : '<p class="status">暂无被忽略的书籍。</p>';
-  $('excludedList').querySelectorAll('[data-restore]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      try {
-        await api(`/books/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
-        toast('已恢复，重新扫描后重新入库');
-        await Promise.all([loadExcluded(), scanLibrary()]);
-      } catch (err) { toast(`恢复失败：${err.message}`); }
+  try {
+    state.excluded = await api('/excluded');
+    $('excludedCount').textContent = state.excluded.length;
+    $('excludedList').innerHTML = state.excluded.length
+      ? state.excluded.map((item) => `
+        <div class="row">
+          <span class="grow" title="${escapeHtml(item.file_path)}">${escapeHtml(item.title)}</span>
+          <span class="meta">${escapeHtml(item.file_path)}</span>
+          <button class="ghost tiny" data-restore="${escapeHtml(item.fingerprint)}">恢复</button>
+        </div>`).join('')
+      : '<p class="status">暂无被忽略的书籍。</p>';
+    $('excludedList').querySelectorAll('[data-restore]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/books/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
+          toast('已恢复，重新扫描后重新入库');
+          await Promise.all([loadExcluded(), scanLibrary()]);
+        } catch (err) { toast(`恢复失败：${err.message}`); }
+      });
     });
-  });
+  } catch (err) {
+    $('excludedList').innerHTML = `<p class="status">忽略列表加载失败：${escapeHtml(err.message)}</p>`;
+  }
 }
 
 async function scanLibrary() {
@@ -107,8 +232,9 @@ async function scanLibrary() {
   $('status').textContent = '正在扫描 /books 与 /data/uploads ...';
   try {
     const report = await api('/books/scan', { method: 'POST' });
-    $('status').textContent = `扫描完成：发现 ${report.scanned}，入库 ${report.indexed}，忽略 ${report.excluded}，失败 ${report.failed}`;
-    await loadBooks($('search').value);
+    toast(`扫描完成：发现 ${report.scanned}，入库 ${report.indexed}，忽略 ${report.excluded}，失败 ${report.failed}`);
+    await loadBooks(true);
+    if (state.activeShelfId) await loadShelfData();
   } catch (err) {
     $('status').textContent = `扫描失败：${err.message}`;
   } finally {
@@ -117,7 +243,9 @@ async function scanLibrary() {
 }
 
 async function uploadFiles(files) {
-  for (const file of files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  for (const file of list) {
     const form = new FormData();
     form.append('file', file, file.name);
     try {
@@ -127,25 +255,61 @@ async function uploadFiles(files) {
       toast(`${file.name} 上传失败：${err.message}`);
     }
   }
-  await loadBooks($('search').value);
+  await loadBooks(true);
+  if (state.activeShelfId) await loadShelfData();
 }
 
-function openDrawer(fingerprint) {
-  const book = state.books.find((item) => item.fingerprint === fingerprint);
+/* ------------------------------------------------------------------ */
+/* Book drawer & chapter preview                                       */
+/* ------------------------------------------------------------------ */
+
+async function openDrawer(fingerprint) {
+  const book = bookLookup(fingerprint);
   if (!book) return;
   state.editing = book;
+  state.editingChapters = [];
   $('drawer').hidden = false;
   $('drawerCover').innerHTML = bookCover(book);
+  loadCoverImages($('drawerCover'));
   $('editTitle').value = book.title || '';
   $('editAuthor').value = book.author || '';
   $('editDescription').value = book.description || '';
   $('editLanguage').value = book.language || '';
-  $('drawerMeta').textContent = `${book.fingerprint} · ${book.file_path}`;
+  $('drawerMeta').textContent = `${book.fingerprint} · ${book.file_path || ''}`;
+  $('drawerChapters').innerHTML = '<p class="status">正在加载目录...</p>';
+  $('chapterCount').textContent = '';
+
+  try {
+    const detail = await api(`/books/${encodeURIComponent(fingerprint)}`);
+    if (!state.editing || state.editing.fingerprint !== fingerprint) return;
+    state.editingChapters = detail.chapters || [];
+    renderChapterList(state.editingChapters);
+  } catch (err) {
+    $('drawerChapters').innerHTML = `<p class="status">目录加载失败：${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function renderChapterList(chapters) {
+  $('chapterCount').textContent = chapters.length ? `${chapters.length} 章` : '';
+  if (!chapters.length) {
+    $('drawerChapters').innerHTML = '<p class="status">没有解析到章节。</p>';
+    return;
+  }
+  $('drawerChapters').innerHTML = chapters.map((chapter) => `
+    <button class="chapter-item" data-chapter="${chapter.index}">
+      <span class="chapter-title">${escapeHtml(chapter.title || `第 ${chapter.index + 1} 章`)}</span>
+      <span class="meta">#${chapter.index + 1}</span>
+    </button>
+  `).join('');
+  $('drawerChapters').querySelectorAll('[data-chapter]').forEach((btn) => {
+    btn.addEventListener('click', () => previewChapter(Number(btn.dataset.chapter)));
+  });
 }
 
 function closeDrawer() {
   $('drawer').hidden = true;
   state.editing = null;
+  state.editingChapters = [];
 }
 
 async function saveBook() {
@@ -164,7 +328,8 @@ async function saveBook() {
     });
     toast('已保存');
     closeDrawer();
-    await loadBooks($('search').value);
+    await loadBooks(true);
+    if (state.activeShelfId) await loadShelfData();
   } catch (err) { toast(`保存失败：${err.message}`); }
 }
 
@@ -178,8 +343,9 @@ async function uploadCover(file) {
       body: file,
     });
     toast('封面已更新');
-    await loadBooks($('search').value);
-    const refreshed = state.books.find((item) => item.fingerprint === book.fingerprint);
+    coverCache.delete(book.fingerprint);
+    await loadBooks(true);
+    const refreshed = bookLookup(book.fingerprint);
     if (refreshed) openDrawer(refreshed.fingerprint);
   } catch (err) { toast(`封面更新失败：${err.message}`); }
 }
@@ -196,135 +362,470 @@ async function deleteBook() {
     await api(`/books/${encodeURIComponent(book.fingerprint)}${isUpload ? '?delete_file=true' : ''}`, { method: 'DELETE' });
     toast(isUpload ? '已删除' : '已加入忽略列表');
     closeDrawer();
-    await Promise.all([loadBooks($('search').value), loadExcluded()]);
+    await Promise.all([loadBooks(true), loadExcluded()]);
+    if (state.activeShelfId) await loadShelfData();
   } catch (err) { toast(`删除失败：${err.message}`); }
 }
 
-async function loadShelfData() {
-  const data = await api('/sync/pull?since=0');
-  state.shelves = (data.shelves || []).filter((s) => !s.deleted_at);
-  state.folders = (data.shelf_folders || []).filter((f) => !f.deleted_at);
-  state.items = (data.shelf_items || []).filter((i) => !i.deleted_at);
-  if (state.activeShelfId && !state.shelves.some((s) => s.id === state.activeShelfId)) {
-    state.activeShelfId = null;
-  }
-  renderShelfTree();
-  renderShelfBody();
+function safeHref(href) {
+  const value = String(href || '');
+  return /^(https?:|mailto:)/i.test(value) ? value : null;
 }
+
+function renderInline(run) {
+  if (!run || typeof run !== 'object') return '';
+  if (Object.prototype.hasOwnProperty.call(run, 'Text')) return escapeHtml(run.Text);
+  if (Object.prototype.hasOwnProperty.call(run, 'Bold')) return `<b>${escapeHtml(run.Bold)}</b>`;
+  if (Object.prototype.hasOwnProperty.call(run, 'Italic')) return `<i>${escapeHtml(run.Italic)}</i>`;
+  if (Object.prototype.hasOwnProperty.call(run, 'Link')) {
+    const href = safeHref(run.Link.href);
+    const text = escapeHtml(run.Link.text);
+    return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${text}</a>` : text;
+  }
+  return '';
+}
+
+function renderChapterDoc(doc) {
+  const blocks = (doc.blocks || []).slice(0, 400);
+  const html = blocks.map((block) => {
+    if (block.kind === 'heading') {
+      const level = Math.min(6, Math.max(1, block.level || 2));
+      return `<h${level}>${escapeHtml(block.text)}</h${level}>`;
+    }
+    if (block.kind === 'paragraph') {
+      return `<p>${(block.runs || []).map(renderInline).join('')}</p>`;
+    }
+    if (block.kind === 'image') {
+      return `<div class="preview-image">[图片${block.alt ? `：${escapeHtml(block.alt)}` : ''}]</div>`;
+    }
+    if (block.kind === 'separator') return '<hr />';
+    return '';
+  }).join('');
+  const more = (doc.blocks || []).length > blocks.length
+    ? '<p class="status">本章内容较长，仅预览前 400 个内容块。</p>'
+    : '';
+  return html ? `${html}${more}` : '<p class="status">本章没有可显示的内容。</p>';
+}
+
+async function previewChapter(index) {
+  const book = state.editing;
+  if (!book) return;
+  $('preview').hidden = false;
+  $('previewTitle').textContent = `章节预览 · ${book.title}`;
+  $('previewBody').innerHTML = '<p class="status">正在加载章节...</p>';
+  try {
+    const doc = await api(`/books/${encodeURIComponent(book.fingerprint)}/chapters/${index}`);
+    $('previewTitle').textContent = doc.title || `第 ${index + 1} 章`;
+    $('previewBody').innerHTML = renderChapterDoc(doc);
+    $('previewBody').scrollTop = 0;
+  } catch (err) {
+    $('previewBody').innerHTML = `<p class="status">章节加载失败：${escapeHtml(err.message)}</p>`;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Virtual shelves                                                     */
+/* ------------------------------------------------------------------ */
 
 function foldersOf(shelfId) {
   return state.folders.filter((folder) => folder.shelf_id === shelfId);
 }
 
-function renderFolderNode(folder, children) {
-  const kids = children.filter((child) => child.parent_folder_id === folder.id);
-  return `
-    <li>
-      <div class="node" data-folder="${escapeHtml(folder.id)}">
-        <span>📁 ${escapeHtml(folder.name)}</span>
-        <span class="actions">
-          <button class="ghost" data-new-sub="${escapeHtml(folder.id)}">+子目录</button>
-          <button class="ghost" data-rename-folder="${escapeHtml(folder.id)}">改名</button>
-          <button class="ghost" data-delete-folder="${escapeHtml(folder.id)}">删除</button>
-        </span>
-      </div>
-      <ul>${kids.map((child) => renderFolderNode(child, children)).join('')}</ul>
-    </li>`;
+function findFolder(folderId) {
+  return state.folders.find((folder) => folder.id === folderId) || null;
+}
+
+function orderedFolders(shelfId) {
+  const list = foldersOf(shelfId);
+  const byParent = new Map();
+  for (const folder of list) {
+    const key = folder.parent_folder_id || '';
+    if (!byParent.has(key)) byParent.set(key, []);
+    byParent.get(key).push(folder);
+  }
+  for (const arr of byParent.values()) {
+    arr.sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
+  const result = [];
+  const visited = new Set();
+  const walk = (parentId, depth) => {
+    for (const folder of byParent.get(parentId) || []) {
+      if (visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      result.push({ folder, depth });
+      walk(folder.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  // Defensive: folders whose parent was deleted still need to be visible.
+  for (const folder of list) {
+    if (!visited.has(folder.id)) {
+      visited.add(folder.id);
+      result.push({ folder, depth: 0 });
+      walk(folder.id, 1);
+    }
+  }
+  return result;
+}
+
+function folderPath(folderId) {
+  const parts = [];
+  const seen = new Set();
+  let current = findFolder(folderId);
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    parts.unshift(current.name);
+    current = current.parent_folder_id ? findFolder(current.parent_folder_id) : null;
+  }
+  return parts.join(' / ');
+}
+
+function descendantFolderIds(folderId) {
+  const ids = new Set([folderId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const folder of state.folders) {
+      if (folder.parent_folder_id && ids.has(folder.parent_folder_id) && !ids.has(folder.id)) {
+        ids.add(folder.id);
+        changed = true;
+      }
+    }
+  }
+  return ids;
+}
+
+function folderOptions(shelfId, excludeIds = new Set(), includeRoot = true) {
+  const options = includeRoot ? [{ value: '', label: '根目录' }] : [];
+  for (const { folder, depth } of orderedFolders(shelfId)) {
+    if (excludeIds.has(folder.id)) continue;
+    options.push({ value: folder.id, label: `${'　'.repeat(depth)}${folder.name}` });
+  }
+  return options;
+}
+
+async function ensureShelfBooks() {
+  const known = new Set(state.shelfBooks.map((book) => book.fingerprint));
+  const missing = [...new Set(state.items.map((item) => item.book_fingerprint))]
+    .filter((fingerprint) => !known.has(fingerprint));
+  if (!missing.length) return;
+  const fetched = await Promise.all(missing.map((fingerprint) => (
+    api(`/books/${encodeURIComponent(fingerprint)}`).catch(() => null)
+  )));
+  for (const book of fetched) {
+    if (book && book.fingerprint) state.shelfBooks.push(book);
+  }
+}
+
+async function loadShelfData() {
+  $('shelfBody').innerHTML = '<p class="status">正在加载书架...</p>';
+  try {
+    const [data, books, unassigned, unassignedCount] = await Promise.all([
+      api('/sync/pull?since=0'),
+      api('/books?limit=500&sort=title'),
+      api('/books?unassigned=true&limit=500&sort=title'),
+      api('/books/count?unassigned=true'),
+    ]);
+    state.shelves = (data.shelves || []).filter((shelf) => !shelf.deleted_at);
+    state.folders = (data.shelf_folders || []).filter((folder) => !folder.deleted_at);
+    state.items = (data.shelf_items || []).filter((item) => !item.deleted_at);
+    state.shelfBooks = books;
+    state.unassignedBooks = unassigned;
+    state.unassignedTotal = unassignedCount.total;
+    await ensureShelfBooks();
+
+    if (state.activeShelfId === UNASSIGNED) {
+      state.activeFolderId = null;
+    } else if (state.activeShelfId && !state.shelves.some((shelf) => shelf.id === state.activeShelfId)) {
+      state.activeShelfId = null;
+      state.activeFolderId = null;
+    }
+    if (!state.activeShelfId) {
+      state.activeShelfId = state.shelves[0]?.id || UNASSIGNED;
+    }
+    if (state.activeFolderId && !state.folders.some((folder) => folder.id === state.activeFolderId)) {
+      state.activeFolderId = null;
+    }
+
+    renderShelfTree();
+    renderShelfBody();
+  } catch (err) {
+    $('shelfBody').innerHTML = `<p class="status">书架加载失败：${escapeHtml(err.message)}</p>`;
+  }
 }
 
 function renderShelfTree() {
   const tree = $('shelfTree');
+  const parts = [];
+
+  parts.push(`
+    <div class="node ${state.activeShelfId === UNASSIGNED ? 'active' : ''}" data-unassigned="1">
+      <span class="node-title">📥 未归类</span>
+      <span class="count">${state.unassignedTotal}</span>
+    </div>
+  `);
+
   if (!state.shelves.length) {
-    tree.innerHTML = '<p class="status">还没有书架，先新建一个。</p>';
-    return;
+    parts.push('<p class="status">还没有书架，先新建一个。</p>');
   }
-  tree.innerHTML = state.shelves.map((shelf) => {
-    const folders = foldersOf(shelf.id);
-    const roots = folders.filter((folder) => !folder.parent_folder_id || !folders.some((f) => f.id === folder.parent_folder_id));
-    return `
-      <div style="margin-bottom:10px">
-        <div class="node ${shelf.id === state.activeShelfId ? 'active' : ''}" data-shelf="${escapeHtml(shelf.id)}">
-          <span>📚 ${escapeHtml(shelf.name)}</span>
+
+  for (const shelf of state.shelves) {
+    const shelfActive = state.activeShelfId === shelf.id && !state.activeFolderId;
+    const shelfCount = state.items.filter((item) => item.shelf_id === shelf.id).length;
+    parts.push(`
+      <div class="node shelf-node ${shelfActive ? 'active' : ''}" data-shelf="${escapeHtml(shelf.id)}">
+        <span class="node-title">📚 ${escapeHtml(shelf.name)}</span>
+        <span class="count">${shelfCount}</span>
+        <span class="actions">
+          <button class="ghost tiny" data-new-folder="${escapeHtml(shelf.id)}">+目录</button>
+          <button class="ghost tiny" data-rename-shelf="${escapeHtml(shelf.id)}">改名</button>
+          <button class="ghost tiny" data-delete-shelf="${escapeHtml(shelf.id)}">删除</button>
+        </span>
+      </div>
+    `);
+
+    for (const { folder, depth } of orderedFolders(shelf.id)) {
+      const folderCount = state.items.filter((item) => item.folder_id === folder.id).length;
+      const folderActive = state.activeFolderId === folder.id;
+      parts.push(`
+        <div class="node folder-node ${folderActive ? 'active' : ''}" data-folder="${escapeHtml(folder.id)}" style="padding-left:${14 + depth * 16}px">
+          <span class="node-title">📁 ${escapeHtml(folder.name)}</span>
+          <span class="count">${folderCount}</span>
           <span class="actions">
-            <button class="ghost" data-new-folder="${escapeHtml(shelf.id)}">+目录</button>
-            <button class="ghost" data-rename-shelf="${escapeHtml(shelf.id)}">改名</button>
-            <button class="ghost" data-delete-shelf="${escapeHtml(shelf.id)}">删除</button>
+            <button class="ghost tiny" data-new-sub="${escapeHtml(folder.id)}">+子目录</button>
+            <button class="ghost tiny" data-rename-folder="${escapeHtml(folder.id)}">改名</button>
+            <button class="ghost tiny" data-move-folder="${escapeHtml(folder.id)}">移动</button>
+            <button class="ghost tiny" data-delete-folder="${escapeHtml(folder.id)}">删除</button>
           </span>
         </div>
-        <ul>${roots.map((folder) => renderFolderNode(folder, folders)).join('')}</ul>
-      </div>`;
-  }).join('');
+      `);
+    }
+  }
 
-  tree.querySelectorAll('[data-shelf]').forEach((node) => node.addEventListener('click', (event) => {
-    if (event.target.closest('button')) return;
+  tree.innerHTML = parts.join('');
+}
+
+function onTreeClick(event) {
+  const button = event.target.closest('button');
+  if (button) {
+    if (button.dataset.newFolder) createFolder(button.dataset.newFolder, null);
+    else if (button.dataset.newSub) {
+      const folder = findFolder(button.dataset.newSub);
+      if (folder) createFolder(folder.shelf_id, folder.id);
+    } else if (button.dataset.renameShelf) renameShelf(button.dataset.renameShelf);
+    else if (button.dataset.deleteShelf) deleteShelf(button.dataset.deleteShelf);
+    else if (button.dataset.renameFolder) renameFolder(button.dataset.renameFolder);
+    else if (button.dataset.moveFolder) moveFolder(button.dataset.moveFolder);
+    else if (button.dataset.deleteFolder) deleteFolder(button.dataset.deleteFolder);
+    return;
+  }
+
+  const node = event.target.closest('[data-unassigned], [data-shelf], [data-folder]');
+  if (!node) return;
+  if (node.dataset.unassigned) {
+    state.activeShelfId = UNASSIGNED;
+    state.activeFolderId = null;
+  } else if (node.dataset.shelf) {
     state.activeShelfId = node.dataset.shelf;
-    renderShelfTree();
-    renderShelfBody();
-  }));
-  tree.querySelectorAll('[data-new-folder]').forEach((btn) => btn.addEventListener('click', () => createFolder(btn.dataset.newFolder, null)));
-  tree.querySelectorAll('[data-new-sub]').forEach((btn) => btn.addEventListener('click', () => {
-    const folder = state.folders.find((f) => f.id === btn.dataset.newSub);
-    if (folder) createFolder(folder.shelf_id, folder.id);
-  }));
-  tree.querySelectorAll('[data-rename-shelf]').forEach((btn) => btn.addEventListener('click', () => renameShelf(btn.dataset.renameShelf)));
-  tree.querySelectorAll('[data-delete-shelf]').forEach((btn) => btn.addEventListener('click', () => deleteShelf(btn.dataset.deleteShelf)));
-  tree.querySelectorAll('[data-rename-folder]').forEach((btn) => btn.addEventListener('click', () => renameFolder(btn.dataset.renameFolder)));
-  tree.querySelectorAll('[data-delete-folder]').forEach((btn) => btn.addEventListener('click', () => deleteFolder(btn.dataset.deleteFolder)));
+    state.activeFolderId = null;
+  } else if (node.dataset.folder) {
+    const folder = findFolder(node.dataset.folder);
+    if (!folder) return;
+    state.activeShelfId = folder.shelf_id;
+    state.activeFolderId = folder.id;
+  }
+  renderShelfTree();
+  renderShelfBody();
 }
 
 function renderShelfBody() {
+  if (state.activeShelfId === UNASSIGNED) {
+    renderUnassignedBody();
+    return;
+  }
+
   const shelf = state.shelves.find((item) => item.id === state.activeShelfId);
   if (!shelf) {
     $('shelfTitle').textContent = '选择左侧书架';
-    $('shelfBody').innerHTML = '<p class="status">在左侧选择一个书架进行整理。</p>';
+    $('shelfCount').textContent = '';
+    $('shelfBody').innerHTML = '<p class="status">在左侧选择一个书架，或查看“未归类”书籍。</p>';
     return;
   }
-  $('shelfTitle').textContent = `📚 ${shelf.name}`;
-  const inShelf = state.items.filter((item) => item.shelf_id === shelf.id);
-  const assigned = new Set(inShelf.map((item) => item.book_fingerprint));
-  const candidates = state.books.filter((book) => !assigned.has(book.fingerprint));
 
-  const rows = inShelf.map((item) => {
-    const book = state.books.find((b) => b.fingerprint === item.book_fingerprint);
-    const folder = state.folders.find((f) => f.id === item.folder_id);
-    return `<div class="row">
-      <span class="grow">${escapeHtml(book ? book.title : item.book_fingerprint)}</span>
-      <span class="meta">${folder ? '📁 ' + escapeHtml(folder.name) : '根目录'}</span>
-      <button class="ghost" data-remove-item="${escapeHtml(item.id)}">移出</button>
-    </div>`;
-  }).join('') || '<p class="status">这个书架还没有书。</p>';
+  const activeFolder = state.activeFolderId ? findFolder(state.activeFolderId) : null;
+  $('shelfTitle').textContent = activeFolder
+    ? `📚 ${shelf.name} / 📁 ${folderPath(activeFolder.id)}`
+    : `📚 ${shelf.name}`;
+  const shelfItemCount = state.items.filter((item) => item.shelf_id === shelf.id).length;
+  $('shelfCount').textContent = `${shelfItemCount} 本`;
+
+  const assigned = new Set(state.items.filter((item) => item.shelf_id === shelf.id).map((item) => item.book_fingerprint));
+  const candidates = state.shelfBooks.filter((book) => !assigned.has(book.fingerprint));
+  const targetFolderId = activeFolder ? activeFolder.id : '';
+  const folderSelect = folderOptions(shelf.id)
+    .map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === targetFolderId ? 'selected' : ''}>${escapeHtml(option.label)}</option>`)
+    .join('');
 
   const picker = candidates.length
-    ? `<select id="addBookSelect" style="flex:1">${candidates.map((book) => `<option value="${escapeHtml(book.fingerprint)}">${escapeHtml(book.title)}</option>`).join('')}</select>
+    ? `<select id="addBookSelect">${candidates.map((book) => `<option value="${escapeHtml(book.fingerprint)}">${escapeHtml(book.title)}${book.author ? ` · ${escapeHtml(book.author)}` : ''}</option>`).join('')}</select>
+       <select id="addFolderSelect" title="加入到的文件夹">${folderSelect}</select>
        <button id="addBookBtn">加入书架</button>`
     : '<span class="status">所有书籍都已在这个书架里。</span>';
 
   $('shelfBody').innerHTML = `
-    <div class="toolbar">${picker}</div>
-    <div>${rows}</div>`;
+    <div class="toolbar add-book-bar">${picker}</div>
+    <div id="shelfContent" class="shelf-content"></div>
+  `;
 
-  $('addBookBtn')?.addEventListener('click', () => addBookToShelf(shelf.id));
-  $('shelfBody').querySelectorAll('[data-remove-item]').forEach((btn) => btn.addEventListener('click', () => removeShelfItem(btn.dataset.removeItem)));
+  $('addBookBtn')?.addEventListener('click', () => {
+    const fingerprint = $('addBookSelect')?.value;
+    const folderId = $('addFolderSelect')?.value || null;
+    if (fingerprint) addShelfItem(shelf.id, folderId, fingerprint);
+  });
+
+  renderShelfContent(shelf, activeFolder ? activeFolder.id : null);
 }
 
-function newShelfId() {
-  return (crypto.randomUUID && crypto.randomUUID()) || `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+function renderShelfContent(shelf, rootFolderId) {
+  const container = $('shelfContent');
+  if (!container) return;
+
+  const knownFolderIds = new Set(state.folders.map((folder) => folder.id));
+  const itemsAt = (folderId) => state.items.filter((item) => {
+    if (item.shelf_id !== shelf.id) return false;
+    const current = item.folder_id || null;
+    if (folderId === null) return current === null || !knownFolderIds.has(current);
+    return current === folderId;
+  });
+  const childrenOf = (folderId) => orderedFolders(shelf.id)
+    .map((entry) => entry.folder)
+    .filter((folder) => (folder.parent_folder_id || null) === folderId);
+
+  const html = [];
+  html.push(renderItemList(shelf, itemsAt(rootFolderId)));
+  for (const child of childrenOf(rootFolderId)) {
+    html.push(renderFolderBlock(shelf, child, 0));
+  }
+  container.innerHTML = html.join('') || '<p class="status">这个位置还没有内容。</p>';
+  bindShelfContentEvents(container);
+}
+
+function renderFolderBlock(shelf, folder, depth) {
+  const items = state.items.filter((item) => item.shelf_id === shelf.id && item.folder_id === folder.id);
+  const children = orderedFolders(shelf.id)
+    .map((entry) => entry.folder)
+    .filter((child) => child.parent_folder_id === folder.id);
+  return `
+    <section class="folder-block" style="margin-left:${depth * 14}px">
+      <div class="folder-head">📁 ${escapeHtml(folder.name)} <span class="count">${items.length}</span></div>
+      ${renderItemList(shelf, items)}
+      ${children.map((child) => renderFolderBlock(shelf, child, depth + 1)).join('')}
+    </section>
+  `;
+}
+
+function renderItemList(shelf, items) {
+  if (!items.length) return '<p class="empty">空</p>';
+  const options = folderOptions(shelf.id)
+    .map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`)
+    .join('');
+  return `<div class="book-rows">${items.map((item) => {
+    const book = bookLookup(item.book_fingerprint);
+    const title = book ? book.title : `[已删除] ${item.book_fingerprint}`;
+    const current = item.folder_id || '';
+    const itemOptions = options.replace(`value="${escapeHtml(current)}"`, `value="${escapeHtml(current)}" selected`);
+    return `
+      <div class="book-row">
+        <span class="book-row-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+        <select class="mini-select" data-move-item="${escapeHtml(item.id)}" title="移动到文件夹">${itemOptions}</select>
+        <button class="ghost tiny" data-remove-item="${escapeHtml(item.id)}">移出</button>
+      </div>
+    `;
+  }).join('')}</div>`;
+}
+
+function bindShelfContentEvents(container) {
+  container.querySelectorAll('[data-move-item]').forEach((select) => {
+    select.addEventListener('change', () => moveShelfItem(select.dataset.moveItem, select.value || null));
+  });
+  container.querySelectorAll('[data-remove-item]').forEach((btn) => {
+    btn.addEventListener('click', () => removeShelfItem(btn.dataset.removeItem));
+  });
+}
+
+function renderUnassignedBody() {
+  $('shelfTitle').textContent = '📥 未归类书籍';
+  $('shelfCount').textContent = `${state.unassignedTotal} 本`;
+
+  if (!state.unassignedBooks.length) {
+    $('shelfBody').innerHTML = '<p class="status">没有未归类的书籍。</p>';
+    return;
+  }
+
+  const rows = state.unassignedBooks.map((book) => `
+    <div class="book-row">
+      <span class="book-row-title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)} <span class="meta">${escapeHtml(book.author || '')}</span></span>
+      <button class="ghost tiny" data-assign-book="${escapeHtml(book.fingerprint)}">加入书架</button>
+    </div>
+  `).join('');
+  const more = state.unassignedTotal > state.unassignedBooks.length
+    ? `<p class="status">仅显示前 ${state.unassignedBooks.length} 本，共 ${state.unassignedTotal} 本。</p>`
+    : '';
+  $('shelfBody').innerHTML = `<div class="book-rows">${rows}</div>${more}`;
+  $('shelfBody').querySelectorAll('[data-assign-book]').forEach((btn) => {
+    btn.addEventListener('click', () => assignBook(btn.dataset.assignBook));
+  });
+}
+
+let pickerResolve = null;
+
+function pickOption(title, options, value = '') {
+  return new Promise((resolve) => {
+    pickerResolve = resolve;
+    $('pickerTitle').textContent = title;
+    $('pickerSelect').innerHTML = options
+      .map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`)
+      .join('');
+    $('picker').hidden = false;
+  });
+}
+
+function closePicker(value) {
+  $('picker').hidden = true;
+  const resolve = pickerResolve;
+  pickerResolve = null;
+  if (resolve) resolve(value);
 }
 
 async function createShelf() {
   const name = prompt('书架名称');
-  if (!name) return;
+  if (!name || !name.trim()) return;
   const now = Date.now();
-  await pushSync({ shelves: [{ id: newShelfId(), name, sort_order: state.shelves.length, updated_at: now, deleted_at: null }] });
-  await loadShelfData();
+  try {
+    await pushSync({
+      shelves: [{
+        id: newId(),
+        name: name.trim(),
+        sort_order: state.shelves.length,
+        updated_at: now,
+        deleted_at: null,
+      }],
+    });
+    toast('书架已创建');
+    await loadShelfData();
+  } catch (err) { toast(`创建书架失败：${err.message}`); }
 }
 
 async function renameShelf(id) {
   const shelf = state.shelves.find((item) => item.id === id);
   const name = prompt('新的书架名称', shelf?.name || '');
-  if (!shelf || !name) return;
-  await pushSync({ shelves: [Object.assign({}, shelf, { name, updated_at: Date.now() })] });
-  await loadShelfData();
+  if (!shelf || !name || !name.trim()) return;
+  try {
+    await pushSync({ shelves: [Object.assign({}, shelf, { name: name.trim(), updated_at: Date.now() })] });
+    toast('书架已改名');
+    await loadShelfData();
+  } catch (err) { toast(`改名失败：${err.message}`); }
 }
 
 async function deleteShelf(id) {
@@ -333,109 +834,224 @@ async function deleteShelf(id) {
   const now = Date.now();
   const folders = foldersOf(id).map((folder) => Object.assign({}, folder, { deleted_at: now, updated_at: now }));
   const items = state.items.filter((item) => item.shelf_id === id).map((item) => Object.assign({}, item, { deleted_at: now, updated_at: now }));
-  await pushSync({ shelves: [Object.assign({}, shelf, { deleted_at: now, updated_at: now })], shelf_folders: folders, shelf_items: items });
-  if (state.activeShelfId === id) state.activeShelfId = null;
-  await loadShelfData();
+  try {
+    await pushSync({
+      shelves: [Object.assign({}, shelf, { deleted_at: now, updated_at: now })],
+      shelf_folders: folders,
+      shelf_items: items,
+    });
+    if (state.activeShelfId === id) {
+      state.activeShelfId = null;
+      state.activeFolderId = null;
+    }
+    toast('书架已删除');
+    await loadShelfData();
+  } catch (err) { toast(`删除书架失败：${err.message}`); }
 }
 
 async function createFolder(shelfId, parentId) {
   const name = prompt('文件夹名称');
-  if (!name) return;
+  if (!name || !name.trim()) return;
   const now = Date.now();
-  await pushSync({
-    shelf_folders: [{
-      id: newShelfId(),
-      shelf_id: shelfId,
-      parent_folder_id: parentId,
-      name,
-      sort_order: foldersOf(shelfId).length,
-      updated_at: now,
-      deleted_at: null,
-    }],
-  });
-  await loadShelfData();
+  try {
+    await pushSync({
+      shelf_folders: [{
+        id: newId(),
+        shelf_id: shelfId,
+        parent_folder_id: parentId,
+        name: name.trim(),
+        sort_order: foldersOf(shelfId).length,
+        updated_at: now,
+        deleted_at: null,
+      }],
+    });
+    toast('文件夹已创建');
+    await loadShelfData();
+  } catch (err) { toast(`创建文件夹失败：${err.message}`); }
 }
 
 async function renameFolder(id) {
-  const folder = state.folders.find((item) => item.id === id);
+  const folder = findFolder(id);
   const name = prompt('新的文件夹名称', folder?.name || '');
-  if (!folder || !name) return;
-  await pushSync({ shelf_folders: [Object.assign({}, folder, { name, updated_at: Date.now() })] });
-  await loadShelfData();
+  if (!folder || !name || !name.trim()) return;
+  try {
+    await pushSync({ shelf_folders: [Object.assign({}, folder, { name: name.trim(), updated_at: Date.now() })] });
+    toast('文件夹已改名');
+    await loadShelfData();
+  } catch (err) { toast(`改名失败：${err.message}`); }
+}
+
+async function moveFolder(id) {
+  const folder = findFolder(id);
+  if (!folder) return;
+  const invalid = descendantFolderIds(id);
+  const options = folderOptions(folder.shelf_id, invalid);
+  const parentId = await pickOption(`移动「${folder.name}」到`, options, folder.parent_folder_id || '');
+  if (parentId === null) return;
+  if ((folder.parent_folder_id || '') === parentId) return;
+  try {
+    await pushSync({
+      shelf_folders: [Object.assign({}, folder, {
+        parent_folder_id: parentId || null,
+        updated_at: Date.now(),
+      })],
+    });
+    toast('文件夹已移动');
+    await loadShelfData();
+  } catch (err) { toast(`移动失败：${err.message}`); }
 }
 
 async function deleteFolder(id) {
-  const folder = state.folders.find((item) => item.id === id);
-  if (!folder || !confirm(`删除文件夹「${folder.name}」？（其中书籍会回到书架根目录）`)) return;
+  const folder = findFolder(id);
+  if (!folder || !confirm(`删除文件夹「${folder.name}」及其子目录？其中书籍会回到书架根目录。`)) return;
   const now = Date.now();
-  const items = state.items.filter((item) => item.folder_id === id).map((item) => Object.assign({}, item, { folder_id: null, updated_at: now }));
-  await pushSync({
-    shelf_folders: [Object.assign({}, folder, { deleted_at: now, updated_at: now })],
-    shelf_items: items,
-  });
-  await loadShelfData();
+  const ids = descendantFolderIds(id);
+  const folders = state.folders.filter((item) => ids.has(item.id)).map((item) => Object.assign({}, item, { deleted_at: now, updated_at: now }));
+  const items = state.items
+    .filter((item) => item.folder_id && ids.has(item.folder_id))
+    .map((item) => Object.assign({}, item, { folder_id: null, updated_at: now }));
+  try {
+    await pushSync({ shelf_folders: folders, shelf_items: items });
+    if (state.activeFolderId && ids.has(state.activeFolderId)) state.activeFolderId = null;
+    toast('文件夹已删除');
+    await loadShelfData();
+  } catch (err) { toast(`删除文件夹失败：${err.message}`); }
 }
 
-async function addBookToShelf(shelfId) {
-  const fingerprint = $('addBookSelect')?.value;
-  if (!fingerprint) return;
+async function addShelfItem(shelfId, folderId, fingerprint) {
+  const duplicate = state.items.some((item) => item.shelf_id === shelfId && item.book_fingerprint === fingerprint);
+  if (duplicate) {
+    toast('这本书已在该书架中');
+    return;
+  }
   const now = Date.now();
-  await pushSync({
-    shelf_items: [{
-      id: newShelfId(),
-      shelf_id: shelfId,
-      folder_id: null,
-      book_fingerprint: fingerprint,
-      sort_order: state.items.filter((item) => item.shelf_id === shelfId).length,
-      created_at: now,
-      updated_at: now,
-      deleted_at: null,
-    }],
-  });
-  await loadShelfData();
+  try {
+    await pushSync({
+      shelf_items: [{
+        id: newId(),
+        shelf_id: shelfId,
+        folder_id: folderId,
+        book_fingerprint: fingerprint,
+        sort_order: state.items.filter((item) => item.shelf_id === shelfId && (item.folder_id || null) === (folderId || null)).length,
+        created_at: now,
+        updated_at: now,
+        deleted_at: null,
+      }],
+    });
+    toast('已加入书架');
+    await loadShelfData();
+  } catch (err) { toast(`加入书架失败：${err.message}`); }
+}
+
+async function moveShelfItem(id, folderId) {
+  const item = state.items.find((entry) => entry.id === id);
+  if (!item) return;
+  try {
+    await pushSync({
+      shelf_items: [Object.assign({}, item, { folder_id: folderId, updated_at: Date.now() })],
+    });
+    await loadShelfData();
+  } catch (err) {
+    toast(`移动失败：${err.message}`);
+    await loadShelfData();
+  }
 }
 
 async function removeShelfItem(id) {
   const item = state.items.find((entry) => entry.id === id);
   if (!item) return;
-  const now = Date.now();
-  await pushSync({ shelf_items: [Object.assign({}, item, { deleted_at: now, updated_at: now })] });
-  await loadShelfData();
+  try {
+    await pushSync({ shelf_items: [Object.assign({}, item, { deleted_at: Date.now(), updated_at: Date.now() })] });
+    toast('已移出书架');
+    await loadShelfData();
+  } catch (err) { toast(`移出失败：${err.message}`); }
 }
+
+async function assignBook(fingerprint) {
+  if (!state.shelves.length) {
+    toast('请先新建书架');
+    return;
+  }
+  const shelfId = await pickOption('选择书架', state.shelves.map((shelf) => ({ value: shelf.id, label: shelf.name })));
+  if (!shelfId) return;
+  const folderId = await pickOption('选择文件夹', folderOptions(shelfId));
+  if (folderId === null) return;
+  await addShelfItem(shelfId, folderId || null, fingerprint);
+}
+
+/* ------------------------------------------------------------------ */
+/* Statistics                                                          */
+/* ------------------------------------------------------------------ */
 
 async function loadStats() {
   try {
     const stats = await api('/stats?days=30');
     $('statTotal').textContent = fmtDuration(stats.total_duration_ms);
     $('statSessions').textContent = stats.session_count;
-    const maxDaily = Math.max(1, ...stats.daily.map((day) => day.duration_ms));
-    $('statDaily').innerHTML = stats.daily.length
-      ? stats.daily.map((day) => `
-        <div class="bar-row">
-          <span>${escapeHtml(day.date)}</span>
-          <span><span class="bar" style="display:block;width:${Math.max(2, (day.duration_ms / maxDaily) * 100)}%"></span></span>
-          <span class="meta">${fmtDuration(day.duration_ms)}</span>
-        </div>`).join('')
-      : '<p class="status">还没有阅读记录。</p>';
-
-    const maxBook = Math.max(1, ...stats.by_book.map((book) => book.duration_ms));
-    $('statBooks').innerHTML = stats.by_book.length
-      ? stats.by_book.map((book) => `
-        <div class="bar-row">
-          <span title="${escapeHtml(book.book_fingerprint)}">${escapeHtml(book.title || book.book_fingerprint)}</span>
-          <span><span class="bar" style="display:block;width:${Math.max(2, (book.duration_ms / maxBook) * 100)}%"></span></span>
-          <span class="meta">${fmtDuration(book.duration_ms)}</span>
-        </div>`).join('')
-      : '<p class="status">暂无远程书籍阅读记录（纯本地书籍只统计总时长）。</p>';
+    $('statDays').textContent = '近 30 天';
+    renderDaily(stats.daily || []);
+    renderBookStats(stats.by_book || []);
+    renderRecent(stats.recent || []);
   } catch (err) {
-    $('statDaily').innerHTML = `<p class="status">统计加载失败：${err.message}</p>`;
+    $('statDaily').innerHTML = `<p class="status">统计加载失败：${escapeHtml(err.message)}</p>`;
   }
 }
+
+function renderDaily(daily) {
+  if (!daily.length) {
+    $('statDaily').innerHTML = '<p class="status">还没有阅读记录。</p>';
+    return;
+  }
+  const max = Math.max(1, ...daily.map((day) => day.duration_ms));
+  $('statDaily').innerHTML = daily.map((day) => `
+    <div class="bar-row">
+      <span class="bar-label">${escapeHtml(day.date.slice(5))}</span>
+      <span class="bar-track"><span class="bar" style="width:${Math.max(2, (day.duration_ms / max) * 100)}%"></span></span>
+      <span class="meta">${fmtDuration(day.duration_ms)}</span>
+    </div>
+  `).join('');
+}
+
+function renderBookStats(books) {
+  if (!books.length) {
+    $('statBooks').innerHTML = '<p class="status">暂无远程书籍阅读记录（纯本地书籍只统计总时长）。</p>';
+    return;
+  }
+  const max = Math.max(1, ...books.map((book) => book.duration_ms));
+  $('statBooks').innerHTML = books.map((book) => `
+    <div class="bar-row">
+      <span class="bar-label" title="${escapeHtml(book.book_fingerprint)}">${escapeHtml(book.title || book.book_fingerprint)}</span>
+      <span class="bar-track"><span class="bar" style="width:${Math.max(2, (book.duration_ms / max) * 100)}%"></span></span>
+      <span class="meta">${fmtDuration(book.duration_ms)}</span>
+    </div>
+  `).join('');
+}
+
+function renderRecent(sessions) {
+  if (!sessions.length) {
+    $('statRecent').innerHTML = '<p class="status">还没有阅读记录。</p>';
+    return;
+  }
+  $('statRecent').innerHTML = sessions.map((session) => {
+    const title = session.title || (session.is_local_only ? '本地书籍（仅统计时长）' : session.book_fingerprint || '未知书籍');
+    return `
+      <div class="timeline-row">
+        <span class="time">${escapeHtml(fmtDateTime(session.started_at))}</span>
+        <span class="grow">${escapeHtml(title)}</span>
+        <span class="meta">${fmtDuration(session.duration_ms)} · ${escapeHtml(session.device_id || '未知设备')}</span>
+      </div>
+    `;
+  }).join('');
+}
+
+/* ------------------------------------------------------------------ */
+/* Init                                                                */
+/* ------------------------------------------------------------------ */
 
 function switchView(view) {
   document.querySelectorAll('#nav button').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
   ['library', 'shelves', 'stats'].forEach((name) => { $(`view-${name}`).hidden = name !== view; });
-  if (view === 'library') loadBooks($('search').value);
+  if (view === 'library' && !state.books.length) loadBooks(true);
   if (view === 'shelves') loadShelfData();
   if (view === 'stats') loadStats();
 }
@@ -445,29 +1061,87 @@ function init() {
   $('tokenInput').addEventListener('change', () => {
     state.token = $('tokenInput').value.trim();
     localStorage.setItem('read_token', state.token);
+    coverCache.clear();
     toast(state.token ? '已保存访问令牌' : '已清除访问令牌');
-    loadBooks($('search').value);
+    loadBooks(true);
+    if (state.activeShelfId) loadShelfData();
   });
 
-  document.querySelectorAll('#nav button').forEach((btn) => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  document.querySelectorAll('#nav button').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
   $('scanBtn').addEventListener('click', scanLibrary);
-  $('search').addEventListener('input', () => loadBooks($('search').value));
-  $('fileInput').addEventListener('change', (event) => uploadFiles(event.target.files));
-  $('dropzone').addEventListener('click', (event) => { if (event.target.tagName !== 'INPUT') $('fileInput').click(); });
-  ['dragenter', 'dragover'].forEach((type) => $('dropzone').addEventListener(type, (event) => { event.preventDefault(); $('dropzone').classList.add('drag'); }));
-  ['dragleave', 'drop'].forEach((type) => $('dropzone').addEventListener(type, (event) => { event.preventDefault(); $('dropzone').classList.remove('drag'); }));
+
+  let searchTimer;
+  $('search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.bookQuery = $('search').value.trim();
+      loadBooks(true);
+    }, 250);
+  });
+  $('formatFilter').addEventListener('change', () => {
+    state.bookFormat = $('formatFilter').value;
+    loadBooks(true);
+  });
+  $('sourceFilter').addEventListener('change', () => {
+    state.bookSource = $('sourceFilter').value;
+    loadBooks(true);
+  });
+  $('sortSelect').addEventListener('change', () => {
+    state.bookSort = $('sortSelect').value;
+    loadBooks(true);
+  });
+  $('loadMoreBtn').addEventListener('click', () => loadBooks(false));
+
+  $('fileInput').addEventListener('change', (event) => {
+    uploadFiles(event.target.files);
+    event.target.value = '';
+  });
+  $('dropzone').addEventListener('click', (event) => {
+    if (event.target.closest('label') || event.target.tagName === 'INPUT') return;
+    $('fileInput').click();
+  });
+  ['dragenter', 'dragover'].forEach((type) => $('dropzone').addEventListener(type, (event) => {
+    event.preventDefault();
+    $('dropzone').classList.add('drag');
+  }));
+  ['dragleave', 'drop'].forEach((type) => $('dropzone').addEventListener(type, (event) => {
+    event.preventDefault();
+    $('dropzone').classList.remove('drag');
+  }));
   $('dropzone').addEventListener('drop', (event) => uploadFiles(event.dataTransfer.files));
 
   $('newShelfBtn').addEventListener('click', createShelf);
+  $('shelfTree').addEventListener('click', onTreeClick);
+
   $('closeDrawer').addEventListener('click', closeDrawer);
   $('closeDrawer2').addEventListener('click', closeDrawer);
   $('saveBook').addEventListener('click', saveBook);
   $('deleteBook').addEventListener('click', deleteBook);
-  $('coverInput').addEventListener('change', (event) => uploadCover(event.target.files[0]));
+  $('coverInput').addEventListener('change', (event) => {
+    uploadCover(event.target.files[0]);
+    event.target.value = '';
+  });
   $('drawer').addEventListener('click', (event) => { if (event.target.id === 'drawer') closeDrawer(); });
 
-  loadBooks().catch((err) => { $('status').textContent = `加载失败：${err.message}`; });
-  loadExcluded().catch(() => {});
+  $('pickerOk').addEventListener('click', () => closePicker($('pickerSelect').value));
+  $('pickerCancel').addEventListener('click', () => closePicker(null));
+  $('picker').addEventListener('click', (event) => { if (event.target.id === 'picker') closePicker(null); });
+
+  $('previewClose').addEventListener('click', () => { $('preview').hidden = true; });
+  $('preview').addEventListener('click', (event) => { if (event.target.id === 'preview') $('preview').hidden = true; });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!$('preview').hidden) { $('preview').hidden = true; return; }
+    if (!$('picker').hidden) { closePicker(null); return; }
+    if (!$('drawer').hidden) closeDrawer();
+  });
+
+  loadBooks(true);
+  loadExcluded();
 }
 
 init();

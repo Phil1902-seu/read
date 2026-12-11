@@ -87,7 +87,9 @@ pub struct ReadingSession {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncPayload {
+    #[serde(default)]
     pub progress: Vec<ReadingProgress>,
+    #[serde(default)]
     pub annotations: Vec<Annotation>,
     #[serde(default)]
     pub shelves: Vec<VirtualShelf>,

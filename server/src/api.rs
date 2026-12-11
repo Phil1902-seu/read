@@ -9,14 +9,15 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use read_core::model::BookFormat;
-use read_core::parser::parse_book_file;
+use read_core::parser::{parse_book_file, read_book_chapter};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeFile;
 
 use crate::db::{
-    BookSourceKind, BookSummary, BookUpdatePatch, Database, DeleteOutcome,
+    BookQuery, BookSort, BookSourceFilter, BookSourceKind, BookSummary, BookUpdatePatch, Database,
+    DeleteOutcome,
 };
 use crate::scanner::{now_millis, scan_libraries};
 
@@ -44,6 +45,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/books", get(list_books))
+        .route("/books/count", get(count_books))
         .route("/books/scan", post(trigger_scan))
         .route(
             "/books/upload",
@@ -56,6 +58,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(get_book).patch(patch_book).delete(delete_book),
         )
         .route("/books/:fingerprint/file", get(download_book))
+        .route(
+            "/books/:fingerprint/chapters/:index",
+            get(get_chapter),
+        )
         .route(
             "/books/:fingerprint/cover",
             get(get_cover)
@@ -139,8 +145,45 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
 struct ListBooksQuery {
     q: Option<String>,
     format: Option<String>,
+    source: Option<String>,
+    sort: Option<String>,
+    order: Option<String>,
+    unassigned: Option<bool>,
     limit: Option<usize>,
     offset: Option<usize>,
+}
+
+impl ListBooksQuery {
+    fn to_book_query(&self) -> BookQuery {
+        let format = self.format.as_deref().and_then(BookFormat::from_extension);
+        let source = match self.source.as_deref() {
+            Some("upload") => BookSourceFilter::Upload,
+            Some("books_ro") | Some("ro") => BookSourceFilter::BooksRo,
+            _ => BookSourceFilter::All,
+        };
+        let sort = match self.sort.as_deref() {
+            Some("title") => BookSort::Title,
+            Some("author") => BookSort::Author,
+            Some("size") => BookSort::Size,
+            _ => BookSort::Recent,
+        };
+        let descending = match self.order.as_deref() {
+            Some("asc") => false,
+            Some("desc") => true,
+            _ => !matches!(sort, BookSort::Title | BookSort::Author),
+        };
+
+        BookQuery {
+            text: self.q.clone(),
+            format,
+            source,
+            unassigned: self.unassigned.unwrap_or(false),
+            sort,
+            descending,
+            limit: self.limit.unwrap_or(50).clamp(1, 500),
+            offset: self.offset.unwrap_or(0),
+        }
+    }
 }
 
 async fn list_books(
@@ -148,18 +191,34 @@ async fn list_books(
     Query(params): Query<ListBooksQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let db = state.db.clone();
-    let format = params.format.as_deref().and_then(BookFormat::from_extension);
-    let limit = params.limit.unwrap_or(50).min(200);
-    let offset = params.offset.unwrap_or(0);
+    let query = params.to_book_query();
 
-    let books = tokio::task::spawn_blocking(move || {
-        db.list_books(params.q.as_deref(), format, limit, offset)
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let books = tokio::task::spawn_blocking(move || db.query_books(&query))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(books))
+}
+
+#[derive(Serialize)]
+struct BookCountResponse {
+    total: usize,
+}
+
+async fn count_books(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ListBooksQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let query = params.to_book_query();
+
+    let total = tokio::task::spawn_blocking(move || db.count_books(&query))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(BookCountResponse { total }))
 }
 
 async fn trigger_scan(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, StatusCode> {
@@ -216,6 +275,32 @@ async fn download_book(
         .await
         .map(|res| res.into_response())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn get_chapter(
+    State(state): State<Arc<AppState>>,
+    Path((fingerprint, index)): Path<(String, usize)>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let db = state.db.clone();
+    let book = tokio::task::spawn_blocking(move || db.get_book(&fingerprint))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let file_path = PathBuf::from(&book.summary.file_path);
+    if !file_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let chapter = tokio::task::spawn_blocking(move || read_book_chapter(&file_path, index))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    match chapter {
+        Ok(chapter) => Ok(Json(chapter)),
+        Err(_) => Err(StatusCode::UNPROCESSABLE_ENTITY),
+    }
 }
 
 async fn get_cover(
@@ -547,7 +632,7 @@ async fn get_stats(
     Query(query): Query<StatsQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let db = state.db.clone();
-    let days = query.days.unwrap_or(30).clamp(1, 36_500);
+    let days = query.days.unwrap_or(30).clamp(1, 365);
     let stats = tokio::task::spawn_blocking(move || db.get_stats(days))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

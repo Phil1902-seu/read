@@ -170,10 +170,12 @@
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/health` | 健康检查与服务端版本信息 |
-| `GET` | `/api/v1/books` | 分页查询书库（`q` 搜索、`format` 过滤、`limit`/`offset`） |
+| `GET` | `/api/v1/books` | 分页查询书库，支持 `q`、`format`、`source`、`sort`、`order`、`unassigned`、`limit`、`offset` |
+| `GET` | `/api/v1/books/count` | 按相同筛选条件返回书库总数（`{"total": N}`） |
 | `POST` | `/api/v1/books/scan` | 扫描 `/books` 与 `/data/uploads/` |
 | `POST` | `/api/v1/books/upload` | Multipart 上传 `.epub`/`.txt`，按 `rf1` 去重 |
 | `GET` | `/api/v1/books/{fingerprint}` | 获取单本书元数据与章节信息 |
+| `GET` | `/api/v1/books/{fingerprint}/chapters/{index}` | 获取单章结构化正文 `ChapterDocument`，用于校验解析或网页预览 |
 | `PATCH` | `/api/v1/books/{fingerprint}` | 修改书名/作者/简介/语言 |
 | `PUT` | `/api/v1/books/{fingerprint}/cover` | 上传/更换封面（`Content-Type: image/*`） |
 | `GET` | `/api/v1/books/{fingerprint}/cover` | 获取封面图片 |
@@ -181,9 +183,27 @@
 | `POST` | `/api/v1/books/{fingerprint}/restore` | 从忽略表恢复只读书籍 |
 | `GET` | `/api/v1/excluded` | 查看已忽略书籍列表 |
 | `GET` | `/api/v1/books/{fingerprint}/file` | 下载书籍文件（HTTP Range 断点续传） |
-| `GET` | `/api/v1/stats?days=30` | 总时长、每日时长、按书排行 |
+| `GET` | `/api/v1/stats?days=30` | 总时长、完整每日时间轴、按书排行与最近 20 条阅读记录 |
 | `GET` | `/api/v1/sync/pull?since=<ms>` | 拉取增量：进度、批注、书架、文件夹、条目、规则、会话 |
 | `POST` | `/api/v1/sync/push` | 推送上述实体的本地变更，返回各类应用条数 |
+
+### 书库查询参数
+
+| 参数 | 取值 | 说明 |
+| :--- | :--- | :--- |
+| `q` | 任意文本 | 模糊匹配书名或作者 |
+| `format` | `epub` / `txt` | 按格式过滤 |
+| `source` | `books_ro` / `upload` | 按来源过滤 |
+| `sort` | `recent` / `title` / `author` / `size` | 排序字段，默认 `recent` |
+| `order` | `asc` / `desc` | 排序方向；`recent`/`size` 默认 `desc`，`title`/`author` 默认 `asc` |
+| `unassigned` | `true` / `false` | 仅返回未被任何书架条目引用的书籍 |
+| `limit` | `1..500` | 单页数量，默认 50 |
+| `offset` | 非负整数 | 偏移量 |
+
+### `stats` 返回补充
+
+- `daily` 始终返回完整的 `days` 天窗口（无阅读记录的日期为 0），便于网页绘制稳定时间轴。
+- `recent` 返回最近 20 条阅读会话；纯本地书籍的会话 `title` 为空且 `is_local_only = true`，只展示时长与设备。
 
 ### 上传安全约定
 

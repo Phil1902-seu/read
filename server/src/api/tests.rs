@@ -235,4 +235,153 @@ async fn stats_endpoint_reports_reading_time() {
     assert_eq!(stats["total_duration_ms"], 42_000);
     assert_eq!(stats["session_count"], 1);
     assert_eq!(stats["by_book"].as_array().unwrap().len(), 0);
+    assert_eq!(stats["recent"].as_array().unwrap().len(), 1);
+    assert_eq!(stats["daily"].as_array().unwrap().len(), 30);
+}
+
+#[tokio::test]
+async fn book_listing_supports_filters_and_counts() {
+    let app = TestApp::new("book_listing");
+
+    let alpha = app
+        .upload("alpha.txt", "第一章\nAlpha 内容".as_bytes())
+        .await;
+    let alpha: UploadResponse = json_body(alpha).await;
+    let beta = app.upload("beta.txt", "第一章\nBeta 内容".as_bytes()).await;
+    let beta: UploadResponse = json_body(beta).await;
+
+    let list = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books?sort=title&order=asc")
+        .body(Body::empty())
+        .unwrap();
+    let list = app.call(list).await;
+    assert_eq!(list.status(), StatusCode::OK);
+    let list: Vec<BookSummary> = json_body(list).await;
+    let titles: Vec<&str> = list.iter().map(|book| book.title.as_str()).collect();
+    assert_eq!(titles, ["alpha", "beta"]);
+
+    let count = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books/count")
+        .body(Body::empty())
+        .unwrap();
+    let count = app.call(count).await;
+    assert_eq!(count.status(), StatusCode::OK);
+    let count: serde_json::Value = json_body(count).await;
+    assert_eq!(count["total"], 2);
+
+    app.db
+        .push_sync(&read_core::sync::SyncPayload {
+            shelf_items: vec![read_core::sync::ShelfItem {
+                id: "item-alpha".into(),
+                shelf_id: "shelf-1".into(),
+                folder_id: None,
+                book_fingerprint: alpha.book.fingerprint.clone(),
+                sort_order: 0,
+                created_at: now_millis(),
+                updated_at: now_millis(),
+                deleted_at: None,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let unassigned = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books?unassigned=true")
+        .body(Body::empty())
+        .unwrap();
+    let unassigned = app.call(unassigned).await;
+    assert_eq!(unassigned.status(), StatusCode::OK);
+    let unassigned: Vec<BookSummary> = json_body(unassigned).await;
+    assert_eq!(unassigned.len(), 1);
+    assert_eq!(unassigned[0].fingerprint, beta.book.fingerprint);
+
+    let unassigned_count = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books/count?unassigned=true")
+        .body(Body::empty())
+        .unwrap();
+    let unassigned_count = app.call(unassigned_count).await;
+    assert_eq!(unassigned_count.status(), StatusCode::OK);
+    let unassigned_count: serde_json::Value = json_body(unassigned_count).await;
+    assert_eq!(unassigned_count["total"], 1);
+}
+
+#[tokio::test]
+async fn sync_push_accepts_shelf_only_payload() {
+    let app = TestApp::new("shelf_only_push");
+    let body = serde_json::json!({
+        "shelves": [{
+            "id": "s1",
+            "name": "测试书架",
+            "sort_order": 0,
+            "updated_at": 1000,
+            "deleted_at": null
+        }],
+        "shelf_folders": [{
+            "id": "f1",
+            "shelf_id": "s1",
+            "parent_folder_id": null,
+            "name": "目录",
+            "sort_order": 0,
+            "updated_at": 1000,
+            "deleted_at": null
+        }],
+        "shelf_items": []
+    });
+    let push = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sync/push")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(app.call(push).await.status(), StatusCode::OK);
+
+    let pull = Request::builder()
+        .method("GET")
+        .uri("/api/v1/sync/pull?since=0")
+        .body(Body::empty())
+        .unwrap();
+    let pull = app.call(pull).await;
+    assert_eq!(pull.status(), StatusCode::OK);
+    let pull: serde_json::Value = json_body(pull).await;
+    assert_eq!(pull["shelves"].as_array().unwrap().len(), 1);
+    assert_eq!(pull["shelf_folders"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn chapter_endpoint_returns_structured_content() {
+    let app = TestApp::new("chapter");
+    let created = app
+        .upload(
+            "novel.txt",
+            "第一章 开始\n正文第一段。\n\n正文第二段。".as_bytes(),
+        )
+        .await;
+    let created: UploadResponse = json_body(created).await;
+    let fingerprint = created.book.fingerprint;
+
+    let chapter = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/books/{fingerprint}/chapters/0"))
+        .body(Body::empty())
+        .unwrap();
+    let chapter = app.call(chapter).await;
+    assert_eq!(chapter.status(), StatusCode::OK);
+    let chapter: serde_json::Value = json_body(chapter).await;
+    assert_eq!(chapter["chapter_index"], 0);
+    assert!(chapter["title"].as_str().unwrap().contains("第一章"));
+    assert!(chapter["blocks"].as_array().unwrap().len() >= 2);
+
+    let missing = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/books/{fingerprint}/chapters/99"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.call(missing).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
