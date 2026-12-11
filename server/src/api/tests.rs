@@ -14,6 +14,10 @@ struct TestApp {
 
 impl TestApp {
     fn new(name: &str) -> Self {
+        Self::with_token(name, None)
+    }
+
+    fn with_token(name: &str, auth_token: Option<&str>) -> Self {
         let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!(
             "read_api_test_{name}_{}_{}",
@@ -34,7 +38,7 @@ impl TestApp {
             books_dir,
             uploads_dir,
             covers_dir,
-            auth_token: None,
+            auth_token: auth_token.map(str::to_string),
             scan: Arc::new(ScanState::default()),
         });
         Self {
@@ -238,6 +242,18 @@ async fn stats_endpoint_reports_reading_time() {
     assert_eq!(stats["by_book"].as_array().unwrap().len(), 0);
     assert_eq!(stats["recent"].as_array().unwrap().len(), 1);
     assert_eq!(stats["daily"].as_array().unwrap().len(), 30);
+
+    // The web console switches between 7/30/90/365-day windows.
+    let weekly = Request::builder()
+        .method("GET")
+        .uri("/api/v1/stats?days=7")
+        .body(Body::empty())
+        .unwrap();
+    let weekly = app.call(weekly).await;
+    assert_eq!(weekly.status(), StatusCode::OK);
+    let weekly: serde_json::Value = json_body(weekly).await;
+    assert_eq!(weekly["daily"].as_array().unwrap().len(), 7);
+    assert_eq!(weekly["total_duration_ms"], 42_000);
 }
 
 #[tokio::test]
@@ -350,6 +366,37 @@ async fn sync_push_accepts_shelf_only_payload() {
     let pull: serde_json::Value = json_body(pull).await;
     assert_eq!(pull["shelves"].as_array().unwrap().len(), 1);
     assert_eq!(pull["shelf_folders"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn auth_guard_rejects_missing_token_with_json_error() {
+    let app = TestApp::with_token("auth", Some("secret"));
+
+    let unauthenticated = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.call(unauthenticated).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body: serde_json::Value = json_body(response).await;
+    assert_eq!(body["error"], "未授权：请填写访问令牌");
+
+    // Health checks stay public so NAS/Docker probes keep working.
+    let health = Request::builder()
+        .method("GET")
+        .uri("/api/v1/health")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.call(health).await.status(), StatusCode::OK);
+
+    let authenticated = Request::builder()
+        .method("GET")
+        .uri("/api/v1/books")
+        .header(header::AUTHORIZATION, "Bearer secret")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.call(authenticated).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]

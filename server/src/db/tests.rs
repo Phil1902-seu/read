@@ -260,6 +260,65 @@
     }
 
     #[test]
+    fn shelf_item_move_across_shelves_and_folders_applies_last_write_wins() {
+        let tmp = std::env::temp_dir().join("read_test_shelf_item_move.db");
+        let _ = std::fs::remove_file(&tmp);
+        let db = Database::open(&tmp).unwrap();
+
+        let item = ShelfItem {
+            id: "i1".into(),
+            shelf_id: "s1".into(),
+            folder_id: None,
+            book_fingerprint: "rf1:10:aaa".into(),
+            sort_order: 0,
+            created_at: 100,
+            updated_at: 100,
+            deleted_at: None,
+        };
+        db.push_sync(&SyncPayload {
+            shelf_items: vec![item.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Dragging the book to another shelf/folder pushes a newer revision.
+        let moved = ShelfItem {
+            shelf_id: "s2".into(),
+            folder_id: Some("f2".into()),
+            sort_order: 3,
+            updated_at: 200,
+            ..item.clone()
+        };
+        db.push_sync(&SyncPayload {
+            shelf_items: vec![moved],
+            ..Default::default()
+        })
+        .unwrap();
+
+        // A stale revision must not undo the move.
+        let stale = ShelfItem {
+            updated_at: 150,
+            ..item
+        };
+        db.push_sync(&SyncPayload {
+            shelf_items: vec![stale],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let pulled = db.pull_sync(0).unwrap();
+        let stored = pulled
+            .shelf_items
+            .iter()
+            .find(|stored| stored.id == "i1")
+            .unwrap();
+        assert_eq!(stored.shelf_id, "s2");
+        assert_eq!(stored.folder_id.as_deref(), Some("f2"));
+        assert_eq!(stored.sort_order, 3);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
     fn book_query_supports_sort_source_and_unassigned_counts() {
         let tmp = std::env::temp_dir().join("read_test_book_query.db");
         let _ = std::fs::remove_file(&tmp);
