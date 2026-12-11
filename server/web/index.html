@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Read NAS 管理台</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+<header>
+  <h1>Read NAS 管理台</h1>
+  <nav id="nav">
+    <button data-view="library" class="active">书库管理</button>
+    <button data-view="shelves">虚拟书架</button>
+    <button data-view="stats">阅读统计</button>
+  </nav>
+  <input id="tokenInput" type="password" placeholder="访问令牌（可选）" style="margin-left:auto; width:190px" />
+  <button id="scanBtn" class="ghost">扫描书库</button>
+</header>
+
+<main>
+  <section id="view-library">
+    <div id="dropzone">
+      拖拽 <b>.epub</b> / <b>.txt</b> 文件到此处上传，或
+      <label style="display:inline"><input id="fileInput" type="file" accept=".epub,.txt" multiple hidden /> <span style="color:var(--accent);cursor:pointer">选择文件</span></label>
+    </div>
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="搜索书名或作者..." style="flex:1; min-width:200px" />
+    </div>
+    <div id="status" class="status">正在加载...</div>
+    <div id="grid" class="grid"></div>
+    <details id="excludedPanel">
+      <summary>已忽略书籍（<span id="excludedCount">0</span>）</summary>
+      <div id="excludedList"></div>
+    </details>
+  </section>
+
+  <section id="view-shelves" hidden>
+    <div class="panel">
+      <div class="section-title">
+        书架
+        <button id="newShelfBtn" class="ghost" style="margin-left:auto">新建书架</button>
+      </div>
+      <div id="shelfTree" class="tree"></div>
+    </div>
+    <div class="panel">
+      <div class="section-title" id="shelfTitle">选择左侧书架</div>
+      <div id="shelfBody">
+        <p class="status">在左侧选择一个书架进行整理。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-stats" hidden>
+    <div class="stat-hero">
+      <div class="cell">总阅读时长<b id="statTotal">--</b></div>
+      <div class="cell">会话数<b id="statSessions">--</b></div>
+      <div class="cell">统计窗口<b id="statDays">近 30 天</b></div>
+    </div>
+    <div class="panel" style="margin-bottom:16px">
+      <div class="section-title">每日阅读时长</div>
+      <div id="statDaily" class="stairs"></div>
+    </div>
+    <div class="panel">
+      <div class="section-title">远程书籍阅读排行</div>
+      <div id="statBooks" class="stairs"></div>
+    </div>
+  </section>
+</main>
+
+<div id="drawer" hidden>
+  <div class="body">
+    <div class="section-title">
+      编辑书籍
+      <button id="closeDrawer" class="ghost" style="margin-left:auto">关闭</button>
+    </div>
+    <div id="drawerCover" class="cover" style="height:220px"></div>
+    <label>书名<input id="editTitle" /></label>
+    <label>作者<input id="editAuthor" /></label>
+    <label>简介<textarea id="editDescription" rows="4"></textarea></label>
+    <label>语言<input id="editLanguage" /></label>
+    <label>更换封面<input id="coverInput" type="file" accept="image/*" /></label>
+    <div style="display:flex; gap:8px; margin-top:6px">
+      <button id="saveBook">保存</button>
+      <button id="deleteBook" class="danger">删除</button>
+      <button id="closeDrawer2" class="ghost" style="margin-left:auto">取消</button>
+    </div>
+    <p id="drawerMeta" class="meta"></p>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script src="/assets/app.js"></script>
+</body>
+</html>
