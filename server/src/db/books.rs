@@ -82,6 +82,15 @@ impl Database {
         tx.commit()
     }
 
+    pub fn txt_book_files(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT file_path, source_kind FROM books WHERE format = 'txt'")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect()
+    }
+
     #[cfg(test)]
     pub fn list_books(
         &self,

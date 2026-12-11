@@ -17,6 +17,11 @@ pub struct ParsedBook {
 /// Parses an EPUB, TXT, or CBZ comic file from disk, returning its metadata,
 /// chapters/pages, and optional cover image.
 pub fn parse_book_file(path: &Path) -> Result<ParsedBook> {
+    parse_book_file_with_rule(path, None)
+}
+
+/// Same as [`parse_book_file`], applying an optional custom TXT chapter rule.
+pub fn parse_book_file_with_rule(path: &Path, txt_rule: Option<&str>) -> Result<ParsedBook> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -35,7 +40,7 @@ pub fn parse_book_file(path: &Path) -> Result<ParsedBook> {
 
     match format {
         BookFormat::Epub => epub::parse_epub(path, fingerprint, file_size, fallback_title),
-        BookFormat::Txt => txt::parse_txt(path, fingerprint, file_size, fallback_title),
+        BookFormat::Txt => txt::parse_txt_with_rule(path, fingerprint, file_size, fallback_title, txt_rule),
         BookFormat::Comic => comic::parse_comic(path, fingerprint, file_size, fallback_title),
     }
 }
@@ -46,6 +51,16 @@ pub fn parse_book_file(path: &Path) -> Result<ParsedBook> {
 /// Tracks are addressed by their spine index (EPUB), detected chapter index
 /// (TXT), or natural page order (CBZ) as listed by [`parse_book_file`].
 pub fn read_book_chapter(path: &Path, chapter_index: usize) -> Result<ChapterDocument> {
+    read_book_chapter_with_rule(path, chapter_index, None)
+}
+
+/// Same as [`read_book_chapter`], applying an optional custom TXT chapter rule so
+/// chapter content stays consistent with the rule used at scan time.
+pub fn read_book_chapter_with_rule(
+    path: &Path,
+    chapter_index: usize,
+    txt_rule: Option<&str>,
+) -> Result<ChapterDocument> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -56,7 +71,7 @@ pub fn read_book_chapter(path: &Path, chapter_index: usize) -> Result<ChapterDoc
         Some(BookFormat::Txt) => {
             let raw = std::fs::read(path)?;
             let text = txt::decode_txt_bytes(&raw);
-            let chapters = txt::detect_txt_chapters(&text);
+            let chapters = txt::detect_txt_chapters_with_rule(&text, txt_rule)?;
             content::parse_txt_chapter(&text, &chapters, chapter_index)
         }
         Some(BookFormat::Comic) => comic::read_comic_page_doc(path, chapter_index),

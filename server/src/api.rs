@@ -7,11 +7,12 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use read_core::model::BookFormat;
 use read_core::parser::comic::read_comic_page;
-use read_core::parser::{parse_book_file, read_book_chapter};
+use read_core::parser::txt::{detect_txt_chapters_with_rule, validate_txt_rule};
+use read_core::parser::{parse_book_file_with_rule, read_book_chapter_with_rule};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
@@ -147,6 +148,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_COVER_BYTES)),
         )
         .route("/books/:fingerprint/restore", post(restore_book))
+        .route("/settings", get(get_settings).put(update_settings))
+        .route("/settings/txt-rule/preview", post(preview_txt_rule))
         .route("/stats", get(get_stats))
         .route("/sync/pull", get(pull_sync))
         .route("/sync/push", post(push_sync))
@@ -436,14 +439,174 @@ async fn get_chapter(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let chapter = tokio::task::spawn_blocking(move || read_book_chapter(&file_path, index))
+    let chapter = {
+        let db = state.db.clone();
+        let is_txt = book.summary.format == BookFormat::Txt;
+        tokio::task::spawn_blocking(move || {
+            let rule = if is_txt {
+                db.get_setting("txt_chapter_rule").ok().flatten()
+            } else {
+                None
+            };
+            read_book_chapter_with_rule(&file_path, index, rule.as_deref())
+        })
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    };
 
     match chapter {
         Ok(chapter) => Ok(Json(chapter)),
         Err(_) => Err(StatusCode::UNPROCESSABLE_ENTITY),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SettingsResponse {
+    txt_chapter_rule: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateSettingsRequest {
+    txt_chapter_rule: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UpdateSettingsResponse {
+    txt_chapter_rule: String,
+    reparsed: usize,
+}
+
+#[derive(Deserialize)]
+struct TxtRulePreviewRequest {
+    rule: Option<String>,
+    fingerprint: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TxtRulePreviewResponse {
+    total: usize,
+    chapters: Vec<String>,
+}
+
+fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "error": message.into() })),
+    )
+        .into_response()
+}
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> Result<Json<SettingsResponse>, StatusCode> {
+    let db = state.db.clone();
+    let rule = tokio::task::spawn_blocking(move || db.get_setting("txt_chapter_rule"))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .unwrap_or_default();
+    Ok(Json(SettingsResponse {
+        txt_chapter_rule: rule,
+    }))
+}
+
+/// Saves the custom TXT chapter rule, then re-parses every TXT book so stored
+/// chapter lists match subsequent chapter reads.
+async fn update_settings(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> Result<Json<UpdateSettingsResponse>, Response> {
+    let rule = req.txt_chapter_rule.unwrap_or_default().trim().to_string();
+    if let Err(err) = validate_txt_rule(&rule) {
+        return Err(api_error(StatusCode::UNPROCESSABLE_ENTITY, err.to_string()));
+    }
+
+    let db = state.db.clone();
+    let rule_for_task = rule.clone();
+    let reparsed = tokio::task::spawn_blocking(move || -> Result<usize, Response> {
+        db.set_setting("txt_chapter_rule", &rule_for_task)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "保存设置失败"))?;
+
+        let rule_opt = if rule_for_task.is_empty() {
+            None
+        } else {
+            Some(rule_for_task.as_str())
+        };
+        let files = db
+            .txt_book_files()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "读取书库失败"))?;
+        let mut reparsed = 0;
+        for (file_path, source_str) in files {
+            let path = PathBuf::from(&file_path);
+            if !path.exists() {
+                continue;
+            }
+            let Ok(parsed) = parse_book_file_with_rule(&path, rule_opt) else {
+                continue;
+            };
+            let kind = if source_str == "upload" {
+                BookSourceKind::Upload
+            } else {
+                BookSourceKind::BooksRo
+            };
+            if db
+                .upsert_book(&parsed.metadata, &file_path, None, kind, now_millis())
+                .is_ok()
+            {
+                reparsed += 1;
+            }
+        }
+        Ok(reparsed)
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "设置任务失败"))??;
+
+    Ok(Json(UpdateSettingsResponse {
+        txt_chapter_rule: rule,
+        reparsed,
+    }))
+}
+
+/// Dry-run a TXT chapter rule against one book without touching stored data.
+async fn preview_txt_rule(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TxtRulePreviewRequest>,
+) -> Result<Json<TxtRulePreviewResponse>, Response> {
+    let rule = req.rule.unwrap_or_default().trim().to_string();
+    if let Err(err) = validate_txt_rule(&rule) {
+        return Err(api_error(StatusCode::UNPROCESSABLE_ENTITY, err.to_string()));
+    }
+
+    let db = state.db.clone();
+    let book = tokio::task::spawn_blocking(move || db.get_book(&req.fingerprint))
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询书籍失败"))?
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询书籍失败"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "书籍不存在"))?;
+
+    if book.summary.format != BookFormat::Txt {
+        return Err(api_error(StatusCode::BAD_REQUEST, "仅支持 TXT 书籍"));
+    }
+    let file_path = PathBuf::from(&book.summary.file_path);
+    if !file_path.exists() {
+        return Err(api_error(StatusCode::NOT_FOUND, "书籍文件不存在"));
+    }
+
+    let chapters = tokio::task::spawn_blocking(move || -> Result<Vec<String>, Response> {
+        let raw = std::fs::read(&file_path)
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "读取文件失败"))?;
+        let text = read_core::parser::txt::decode_txt_bytes(&raw);
+        let rule_opt = if rule.is_empty() { None } else { Some(rule.as_str()) };
+        let chapters = detect_txt_chapters_with_rule(&text, rule_opt)
+            .map_err(|e| api_error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+        Ok(chapters.into_iter().map(|c| c.title).collect())
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "预览任务失败"))??;
+
+    let total = chapters.len();
+    Ok(Json(TxtRulePreviewResponse {
+        total,
+        chapters: chapters.into_iter().take(30).collect(),
+    }))
 }
 
 async fn get_comic_page(
@@ -578,9 +741,15 @@ async fn upload_book(
     let temp_path = uploads_dir.join(format!("{temp_stem}.{ext}"));
 
     let temp_for_parse = temp_path.clone();
+    let txt_rule = state
+        .db
+        .get_setting("txt_chapter_rule")
+        .ok()
+        .flatten()
+        .filter(|r| !r.trim().is_empty());
     let parsed = tokio::task::spawn_blocking(move || {
         std::fs::write(&temp_for_parse, &data)?;
-        parse_book_file(&temp_for_parse)
+        parse_book_file_with_rule(&temp_for_parse, txt_rule.as_deref())
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

@@ -762,3 +762,59 @@ details[open] summary { margin-bottom: 6px; }
     scroll-behavior: auto !important;
   }
 }
+
+/* Reader */
+#reader {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  animation: fadeIn .18s ease;
+}
+.reader-top {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+.reader-heading { flex: 1; min-width: 120px; display: flex; flex-direction: column; gap: 2px; }
+.reader-heading strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#readerChapterSelect { max-width: 320px; min-width: 180px; background: var(--card); }
+.reader-body { flex: 1; overflow-y: auto; padding: 28px 20px 48px; }
+.reader-body > * { max-width: 720px; margin-left: auto; margin-right: auto; }
+.reader-chapter-title { font-size: 20px; line-height: 1.4; margin-top: 0; margin-bottom: 20px; }
+.reader-body p { line-height: 1.9; font-size: 16px; margin-top: 0; margin-bottom: 1em; }
+.reader-body h1, .reader-body h3, .reader-body h4 { line-height: 1.5; }
+.reader-body hr { border: none; border-top: 1px solid var(--border); margin: 24px auto; }
+.reader-body a { color: var(--accent); }
+.reader-body .comic-page { max-width: 960px; }
+.reader-body .comic-page img { max-height: none; }
+.reader-bottom {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 20px;
+  background: var(--card);
+  border-top: 1px solid var(--border);
+}
+#readerPos { font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  #readerChapterSelect { flex: 1 1 100%; order: 3; max-width: none; }
+  .reader-body { padding: 20px 14px 40px; }
+}
+
+/* TXT chapter rule settings */
+.rule-body { width: min(560px, 92vw); }
+.rule-body label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
+.rule-body input { width: 100%; margin-top: 6px; }
+.rule-test { display: flex; gap: 8px; margin-top: 14px; align-items: center; }
+.rule-test select { flex: 1; min-width: 0; }
+.rule-preview { max-height: 240px; overflow: auto; margin-top: 6px; }
+.rule-chapters { margin: 4px 0 0; padding-left: 22px; font-size: 13px; line-height: 1.8; }
+.rule-body .modal-actions { margin-top: 16px; }

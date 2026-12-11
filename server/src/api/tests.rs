@@ -555,3 +555,108 @@ async fn comic_upload_lists_pages_and_serves_page_bytes() {
         .unwrap();
     assert_eq!(app.call(missing).await.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn txt_chapter_rule_settings_preview_and_reparse() {
+    let app = TestApp::new("txtrule");
+
+    // 默认规则为空
+    let res = app
+        .call(Request::builder().uri("/api/v1/settings").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let settings: SettingsResponse = json_body(res).await;
+    assert_eq!(settings.txt_chapter_rule, "");
+
+    let created = app
+        .upload(
+            "novel.txt",
+            "第一章 默认\n正文一\n卷一 风起\n正文二\n卷二 落幕\n正文三".as_bytes(),
+        )
+        .await;
+    let created: UploadResponse = json_body(created).await;
+    let fp = created.book.fingerprint.clone();
+
+    let detail_uri = format!("/api/v1/books/{fp}");
+    let detail: serde_json::Value = json_body(
+        app.call(Request::builder().uri(&detail_uri).body(Body::empty()).unwrap())
+            .await,
+    )
+    .await;
+    // 内置启发式只命中“第一章”，不命中“卷一/卷二”
+    assert_eq!(detail["chapters"].as_array().unwrap().len(), 1);
+
+    // 非法正则 → 422，且不修改设置
+    let bad = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/settings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::json!({ "txt_chapter_rule": "[" }).to_string()))
+        .unwrap();
+    assert_eq!(app.call(bad).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 预览规则：命中 2 章，但不写库
+    let preview = Request::builder()
+        .method("POST")
+        .uri("/api/v1/settings/txt-rule/preview")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "rule": "^卷[一二三四五六七八九十]+", "fingerprint": fp }).to_string(),
+        ))
+        .unwrap();
+    let preview: TxtRulePreviewResponse = json_body(app.call(preview).await).await;
+    assert_eq!(preview.total, 2);
+    assert_eq!(preview.chapters[0], "卷一 风起");
+    let detail: serde_json::Value = json_body(
+        app.call(Request::builder().uri(&detail_uri).body(Body::empty()).unwrap())
+            .await,
+    )
+    .await;
+    assert_eq!(detail["chapters"].as_array().unwrap().len(), 1);
+
+    // 保存规则 → 重解析所有 TXT，章节列表与章节内容都按新规则
+    let put = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/settings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "txt_chapter_rule": "^卷[一二三四五六七八九十]+" }).to_string(),
+        ))
+        .unwrap();
+    let updated: UpdateSettingsResponse = json_body(app.call(put).await).await;
+    assert_eq!(updated.reparsed, 1);
+
+    let detail: serde_json::Value = json_body(
+        app.call(Request::builder().uri(&detail_uri).body(Body::empty()).unwrap())
+            .await,
+    )
+    .await;
+    assert_eq!(detail["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["chapters"][0]["title"], "卷一 风起");
+
+    let chapter: serde_json::Value = json_body(
+        app.call(
+            Request::builder()
+                .uri(format!("/api/v1/books/{fp}/chapters/1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(chapter["title"], "卷二 落幕");
+    let text = serde_json::to_string(&chapter["blocks"]).unwrap();
+    assert!(text.contains("正文三"));
+    assert!(!text.contains("正文二"));
+
+    // 恢复默认规则 → 回到 1 章
+    let put = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/settings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::json!({ "txt_chapter_rule": "" }).to_string()))
+        .unwrap();
+    let updated: UpdateSettingsResponse = json_body(app.call(put).await).await;
+    assert_eq!(updated.reparsed, 1);
+    assert_eq!(updated.txt_chapter_rule, "");
+}

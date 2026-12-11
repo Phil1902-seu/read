@@ -32,6 +32,7 @@ const state = {
   annotationBook: '',
   bookAssigned: '',
   comicPageUrl: null,
+  reader: null,
   statsDays: 30,
 };
 
@@ -588,8 +589,8 @@ function renderInline(run) {
   return '';
 }
 
-function renderChapterDoc(doc) {
-  const blocks = (doc.blocks || []).slice(0, 400);
+function renderChapterDoc(doc, maxBlocks = 400) {
+  const blocks = (doc.blocks || []).slice(0, maxBlocks);
   const html = blocks.map((block) => {
     if (block.kind === 'heading') {
       const level = Math.min(6, Math.max(1, block.level || 2));
@@ -605,7 +606,7 @@ function renderChapterDoc(doc) {
     return '';
   }).join('');
   const more = (doc.blocks || []).length > blocks.length
-    ? '<p class="status">本章内容较长，仅预览前 400 个内容块。</p>'
+    ? `<p class="status">本章内容较长，仅预览前 ${maxBlocks} 个内容块。</p>`
     : '';
   return html ? `${html}${more}` : '<p class="status">本章没有可显示的内容。</p>';
 }
@@ -663,6 +664,207 @@ async function previewComicPage(index) {
   } catch (err) {
     if (!state.editing || state.editing.fingerprint !== book.fingerprint) return;
     $('previewBody').innerHTML = `<p class="status">页面加载失败：${escapeHtml(err.message)}</p>`;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Reader                                                              */
+/* ------------------------------------------------------------------ */
+
+function savedReaderIndex(book, total) {
+  const entry = state.progressByBook.get(book.fingerprint);
+  const anchor = entry && entry.anchor;
+  if (!anchor || total <= 0) return 0;
+  const idx = book.format === 'cbz'
+    ? anchor.page_index
+    : book.format === 'txt'
+      ? anchor.chapter_index
+      : anchor.spine_index;
+  return Number.isInteger(idx) && idx >= 0 && idx < total ? idx : 0;
+}
+
+async function openReader(fingerprint, startIndex = null) {
+  const book = bookLookup(fingerprint);
+  if (!book) return;
+  closePreview();
+  state.reader = { book, chapters: [], index: 0, url: null, seq: 0 };
+  $('reader').hidden = false;
+  $('readerTitle').textContent = book.title || '阅读';
+  $('readerSub').textContent = '';
+  $('readerPos').textContent = '';
+  $('readerChapterSelect').innerHTML = '';
+  $('readerPrev').disabled = true;
+  $('readerNext').disabled = true;
+  $('readerBody').innerHTML = '<p class="status">正在加载目录...</p>';
+
+  try {
+    const detail = await api(`/books/${encodeURIComponent(fingerprint)}`);
+    const r = state.reader;
+    if (!r || r.book.fingerprint !== fingerprint) return;
+    r.chapters = detail.chapters || [];
+    if (!r.chapters.length) {
+      $('readerBody').innerHTML = '<p class="status">没有解析到章节内容。</p>';
+      return;
+    }
+    const start = startIndex == null ? savedReaderIndex(book, r.chapters.length) : startIndex;
+    await loadReaderChapter(Math.max(0, Math.min(start, r.chapters.length - 1)));
+  } catch (err) {
+    if (state.reader && state.reader.book.fingerprint === fingerprint) {
+      $('readerBody').innerHTML = `<p class="status">加载失败：${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+function renderReaderChrome() {
+  const r = state.reader;
+  if (!r) return;
+  const comic = r.book.format === 'cbz';
+  const total = r.chapters.length;
+  $('readerChapterSelect').innerHTML = r.chapters.map((c) => `
+    <option value="${c.index}">${c.index + 1}. ${escapeHtml(c.title || `第 ${c.index + 1} 章`)}</option>
+  `).join('');
+  $('readerChapterSelect').value = String(r.index);
+  $('readerPrev').textContent = comic ? '上一页' : '上一章';
+  $('readerNext').textContent = comic ? '下一页' : '下一章';
+  $('readerPrev').disabled = r.index <= 0;
+  $('readerNext').disabled = r.index >= total - 1;
+  $('readerPos').textContent = total ? `${r.index + 1} / ${total}` : '';
+  $('readerSub').textContent = total ? `已读 ${Math.round(((r.index + 1) / total) * 100)}%` : '';
+}
+
+async function loadReaderChapter(index) {
+  const r = state.reader;
+  if (!r || !r.chapters.length) return;
+  const fingerprint = r.book.fingerprint;
+  r.index = index;
+  const seq = ++r.seq;
+  const comic = r.book.format === 'cbz';
+  const title = r.chapters[index]?.title || `第 ${index + 1} ${comic ? '页' : '章'}`;
+  $('readerBody').innerHTML = `<p class="status">正在加载${comic ? '页面' : '章节'}...</p>`;
+  renderReaderChrome();
+
+  try {
+    if (comic) {
+      if (r.url) { URL.revokeObjectURL(r.url); r.url = null; }
+      const response = await api(`/books/${encodeURIComponent(fingerprint)}/pages/${index}`);
+      const blob = await response.blob();
+      if (!state.reader || state.reader.seq !== seq) return;
+      r.url = URL.createObjectURL(blob);
+      $('readerBody').innerHTML = `<div class="comic-page"><img src="${r.url}" alt="${escapeHtml(title)}" /></div>`;
+    } else {
+      const doc = await api(`/books/${encodeURIComponent(fingerprint)}/chapters/${index}`);
+      if (!state.reader || state.reader.seq !== seq) return;
+      $('readerBody').innerHTML = `<h2 class="reader-chapter-title">${escapeHtml(doc.title || title)}</h2>${renderChapterDoc(doc, 2000)}`;
+    }
+    $('readerBody').scrollTop = 0;
+    pushReaderProgress();
+  } catch (err) {
+    if (state.reader && state.reader.seq === seq) {
+      $('readerBody').innerHTML = `<p class="status">加载失败：${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+function pushReaderProgress() {
+  const r = state.reader;
+  if (!r || !r.chapters.length) return;
+  const total = r.chapters.length;
+  const progress = Math.min(1, (r.index + 1) / total);
+  const chapter = r.chapters[r.index] || {};
+  const title = chapter.title || '';
+  let anchor;
+  if (r.book.format === 'cbz') {
+    anchor = { format: 'comic', page_index: r.index, page_locator: title, progress };
+  } else if (r.book.format === 'txt') {
+    anchor = {
+      format: 'txt',
+      byte_offset: chapter.byte_offset || 0,
+      chapter_index: r.index,
+      chapter_title: title,
+      progress,
+    };
+  } else {
+    anchor = { format: 'epub', spine_index: r.index, href: chapter.locator || '', cfi: null, char_offset: 0, progress };
+  }
+  const entry = {
+    book_fingerprint: r.book.fingerprint,
+    device_id: 'web-admin',
+    device_name: 'Web 管理台',
+    anchor,
+    updated_at: Date.now(),
+  };
+  state.progressByBook.set(r.book.fingerprint, entry);
+  pushSync({ progress: [entry] }).catch(() => { /* 进度同步失败不阻断阅读 */ });
+}
+
+function closeReader() {
+  const r = state.reader;
+  if (r && r.url) URL.revokeObjectURL(r.url);
+  state.reader = null;
+  $('reader').hidden = true;
+  if (!$('view-reading').hidden) loadReading();
+  if (state.books.length) renderBooks();
+}
+
+/* ------------------------------------------------------------------ */
+/* TXT chapter rule settings                                           */
+/* ------------------------------------------------------------------ */
+
+async function openRuleModal() {
+  $('ruleModal').hidden = false;
+  $('rulePreview').innerHTML = '';
+  const txtBooks = state.books.filter((b) => b.format === 'txt');
+  $('ruleBookSelect').innerHTML = txtBooks.length
+    ? txtBooks.map((b) => `<option value="${escapeHtml(b.fingerprint)}">${escapeHtml(b.title)}</option>`).join('')
+    : '<option value="">（当前列表没有 TXT 书籍）</option>';
+  $('ruleTestBtn').disabled = !txtBooks.length;
+  try {
+    const settings = await api('/settings');
+    $('ruleInput').value = settings.txt_chapter_rule || '';
+  } catch (err) {
+    toast(`读取设置失败：${err.message}`);
+  }
+}
+
+function closeRuleModal() {
+  $('ruleModal').hidden = true;
+}
+
+async function testTxtRule() {
+  const fingerprint = $('ruleBookSelect').value;
+  if (!fingerprint) return;
+  $('rulePreview').innerHTML = '<p class="status">正在测试...</p>';
+  try {
+    const result = await api('/settings/txt-rule/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rule: $('ruleInput').value, fingerprint }),
+    });
+    $('rulePreview').innerHTML = `
+      <p class="status">匹配到 ${result.total} 章${result.total > result.chapters.length ? '，仅列出前 30 章' : ''}：</p>
+      <ol class="rule-chapters">${result.chapters.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ol>
+    `;
+  } catch (err) {
+    $('rulePreview').innerHTML = `<p class="status">测试失败：${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function saveTxtRule() {
+  try {
+    const result = await api('/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ txt_chapter_rule: $('ruleInput').value }),
+    });
+    toast(result.txt_chapter_rule
+      ? `规则已保存，重新解析了 ${result.reparsed} 本 TXT`
+      : `已恢复默认规则，重新解析了 ${result.reparsed} 本 TXT`);
+    closeRuleModal();
+    if (state.reader && state.reader.book.format === 'txt') closeReader();
+    if (state.editing && state.editing.format === 'txt') openDrawer(state.editing.fingerprint);
+    await loadBooks(true);
+  } catch (err) {
+    toast(`保存失败：${err.message}`);
   }
 }
 
@@ -1830,7 +2032,7 @@ function renderReadingProgress() {
   }).join('');
 
   $('readingProgress').querySelectorAll('[data-reading-book]').forEach((row) => {
-    row.addEventListener('click', () => openDrawer(row.dataset.readingBook));
+    row.addEventListener('click', () => openReader(row.dataset.readingBook));
   });
 }
 
@@ -1981,6 +2183,24 @@ function init() {
   $('previewClose').addEventListener('click', closePreview);
   $('preview').addEventListener('click', (event) => { if (event.target.id === 'preview') closePreview(); });
 
+  $('readBookBtn').addEventListener('click', () => {
+    if (state.editing) openReader(state.editing.fingerprint);
+  });
+  $('readerClose').addEventListener('click', closeReader);
+  $('readerPrev').addEventListener('click', () => { if (state.reader) loadReaderChapter(state.reader.index - 1); });
+  $('readerNext').addEventListener('click', () => { if (state.reader) loadReaderChapter(state.reader.index + 1); });
+  $('readerChapterSelect').addEventListener('change', () => {
+    if (state.reader) loadReaderChapter(Number($('readerChapterSelect').value) || 0);
+  });
+
+  $('txtRuleBtn').addEventListener('click', openRuleModal);
+  $('ruleClose').addEventListener('click', closeRuleModal);
+  $('ruleCancelBtn').addEventListener('click', closeRuleModal);
+  $('ruleTestBtn').addEventListener('click', testTxtRule);
+  $('ruleSaveBtn').addEventListener('click', saveTxtRule);
+  $('ruleDefaultBtn').addEventListener('click', () => { $('ruleInput').value = ''; saveTxtRule(); });
+  $('ruleModal').addEventListener('click', (event) => { if (event.target.id === 'ruleModal') closeRuleModal(); });
+
   $('statRange').addEventListener('change', () => {
     state.statsDays = Number($('statRange').value) || 30;
     loadStats();
@@ -1998,7 +2218,19 @@ function init() {
   });
 
   document.addEventListener('keydown', (event) => {
+    if (state.reader) {
+      if (event.key === 'Escape') { closeReader(); return; }
+      const tag = (event.target && event.target.tagName) || '';
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+      if (event.key === 'ArrowLeft' && state.reader.index > 0) { loadReaderChapter(state.reader.index - 1); return; }
+      if (event.key === 'ArrowRight' && state.reader.index < state.reader.chapters.length - 1) {
+        loadReaderChapter(state.reader.index + 1);
+        return;
+      }
+      return;
+    }
     if (event.key !== 'Escape') return;
+    if (!$('ruleModal').hidden) { closeRuleModal(); return; }
     if (!$('preview').hidden) { closePreview(); return; }
     if (!$('picker').hidden) { closePicker(null); return; }
     if (!$('drawer').hidden) closeDrawer();

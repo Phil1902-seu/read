@@ -60,6 +60,7 @@
         <option value="author">作者</option>
         <option value="size">文件大小</option>
       </select>
+      <button id="txtRuleBtn" class="ghost">TXT 目录规则</button>
     </div>
 
     <div id="libBatchBar" class="batch-bar" hidden>
@@ -186,6 +187,7 @@
     </div>
     <div id="drawerChapters" class="chapter-list"></div>
     <div class="drawer-actions">
+      <button id="readBookBtn" class="ghost">阅读</button>
       <button id="saveBook">保存</button>
       <button id="downloadBook" class="ghost">下载</button>
       <button id="addToShelfBtn" class="ghost">加入书架</button>
@@ -214,6 +216,41 @@
       <button id="previewClose" class="ghost small">关闭</button>
     </div>
     <div id="previewBody" class="preview-content"></div>
+  </div>
+</div>
+
+<div id="reader" hidden>
+  <div class="reader-top">
+    <button id="readerClose" class="ghost small">← 返回</button>
+    <div class="reader-heading">
+      <strong id="readerTitle">阅读</strong>
+      <span id="readerSub" class="meta"></span>
+    </div>
+    <select id="readerChapterSelect" aria-label="选择章节"></select>
+  </div>
+  <div id="readerBody" class="reader-body"></div>
+  <div class="reader-bottom">
+    <button id="readerPrev" class="ghost">上一章</button>
+    <span id="readerPos" class="meta"></span>
+    <button id="readerNext">下一章</button>
+  </div>
+</div>
+
+<div id="ruleModal" class="modal" hidden>
+  <div class="modal-body rule-body">
+    <div class="section-title">TXT 目录解析规则<button id="ruleClose" class="ghost small">关闭</button></div>
+    <p class="hint">用正则表达式匹配章标题：逐行读取，去除首尾空白后测试匹配。留空使用内置规则（第 X 章/回/卷、Chapter N、序章/楔子等）。保存后会按新规则重新解析所有 TXT 书籍。</p>
+    <label>自定义正则<input id="ruleInput" class="mono" placeholder="例如：^第[0-9一二三四五六七八九十百千]+章.*" /></label>
+    <div class="rule-test">
+      <select id="ruleBookSelect" aria-label="测试用 TXT 书籍"></select>
+      <button id="ruleTestBtn" class="ghost small">测试规则</button>
+    </div>
+    <div id="rulePreview" class="rule-preview"></div>
+    <div class="modal-actions">
+      <button id="ruleSaveBtn">保存并重新解析</button>
+      <button id="ruleDefaultBtn" class="ghost">恢复默认</button>
+      <button id="ruleCancelBtn" class="ghost">取消</button>
+    </div>
   </div>
 </div>
 

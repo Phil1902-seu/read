@@ -106,6 +106,8 @@ function createHarness() {
     state, escapeHtml, fmtSize, fmtDuration, fmtDateTime,
     bookCover, renderSkeletons, renderBooks, loadBooks,
     syncLibBatchBar, openDrawer, closeDrawer,
+    openReader, loadReaderChapter, closeReader, savedReaderIndex,
+    openRuleModal, closeRuleModal, testTxtRule, saveTxtRule,
   })`, context);
   return {
     ...refs,
@@ -342,5 +344,133 @@ describe('卡片交互', () => {
     h.closeDrawer();
     card.listeners.click[0]();
     assert.equal(h.el('drawer').hidden, false, '点击打开抽屉');
+  });
+});
+
+/* 阅读器与 TXT 目录规则：沿真实代码路径驱动（loadBooks → openReader / openRuleModal）。 */
+
+function readerHarness(captures = [], settingsPuts = []) {
+  const h = createHarness();
+  const book = sampleBook({ fingerprint: 'fp-txt', title: '测试小说' });
+  h.setFetch((url, options = {}) => {
+    const ok = (data) => Promise.resolve(jsonResponse(data));
+    if (url.includes('/sync/push')) { captures.push(JSON.parse(options.body)); return ok({}); }
+    if (url.includes('/sync/pull')) {
+      return ok({ progress: [{ book_fingerprint: 'fp-txt', anchor: { format: 'txt', chapter_index: 1, progress: 1 }, updated_at: 1 }] });
+    }
+    if (url.includes('/books/count')) return ok({ total: 1 });
+    if (url === '/api/v1/books/fp-txt/chapters/0') return ok({ title: '第一章 风起', blocks: [{ kind: 'paragraph', runs: [{ Text: '正文一' }] }] });
+    if (url === '/api/v1/books/fp-txt/chapters/1') return ok({ title: '第二章 落幕', blocks: [{ kind: 'paragraph', runs: [{ Text: '正文二' }] }] });
+    if (url === '/api/v1/books/fp-txt') {
+      return ok({ ...book, chapters: [
+        { index: 0, title: '第一章 风起', byte_offset: 0 },
+        { index: 1, title: '第二章 落幕', byte_offset: 12 },
+      ] });
+    }
+    if (url.includes('/books?')) return ok([book]);
+    if (url === '/api/v1/settings/txt-rule/preview') return ok({ total: 2, chapters: ['卷一 风起', '卷二 落幕'] });
+    if (url === '/api/v1/settings') {
+      if (options.method === 'PUT') {
+        const body = JSON.parse(options.body);
+        settingsPuts.push(body);
+        return ok({ txt_chapter_rule: body.txt_chapter_rule, reparsed: 1 });
+      }
+      return ok({ txt_chapter_rule: '^第.+章' });
+    }
+    return new Promise(() => {});
+  });
+  return h;
+}
+
+describe('阅读器', () => {
+  it('打开书籍按进度续读、渲染章节并上报阅读进度', async () => {
+    const captures = [];
+    const h = readerHarness(captures);
+    await h.loadBooks(true);
+    // 模拟已有阅读进度：第二章（loadProgress 由页面初始化触发，这里直接注入）
+    h.state.progressByBook.set('fp-txt', { anchor: { format: 'txt', chapter_index: 1, progress: 1 } });
+    await h.openReader('fp-txt');
+
+    assert.equal(h.el('reader').hidden, false);
+    assert.match(h.el('readerTitle').textContent, /测试小说/);
+    // 从已保存的第二章继续
+    assert.match(h.el('readerBody').innerHTML, /第二章 落幕/);
+    assert.match(h.el('readerBody').innerHTML, /正文二/);
+    assert.equal(h.el('readerPos').textContent, '2 / 2');
+    assert.match(h.el('readerChapterSelect').innerHTML, /第一章 风起/);
+    assert.match(h.el('readerChapterSelect').innerHTML, /第二章 落幕/);
+    assert.equal(h.el('readerNext').disabled, true);
+    assert.equal(h.el('readerPrev').disabled, false);
+
+    const pushed = captures.find((p) => p.progress);
+    assert.ok(pushed, '应上报阅读进度');
+    const entry = pushed.progress[0];
+    assert.equal(entry.book_fingerprint, 'fp-txt');
+    assert.equal(entry.anchor.format, 'txt');
+    assert.equal(entry.anchor.chapter_index, 1);
+    assert.equal(entry.anchor.progress, 1);
+    assert.equal(entry.anchor.chapter_title, '第二章 落幕');
+
+    // 上一章 → 回到第一章，进度 50%，下一章恢复可用
+    await h.loadReaderChapter(0);
+    assert.match(h.el('readerBody').innerHTML, /正文一/);
+    assert.equal(h.el('readerPos').textContent, '1 / 2');
+    assert.equal(h.el('readerPrev').disabled, true);
+    assert.equal(h.el('readerNext').disabled, false);
+    const last = captures.filter((p) => p.progress).pop().progress[0];
+    assert.equal(last.anchor.progress, 0.5);
+
+    h.closeReader();
+    assert.equal(h.el('reader').hidden, true);
+    assert.equal(h.state.reader, null);
+  });
+
+  it('savedReaderIndex：合法锚点续读，越界或缺失回退到开头', () => {
+    const h = createHarness();
+    const book = { fingerprint: 'fp-txt', format: 'txt' };
+    assert.equal(h.savedReaderIndex(book, 2), 0);
+    h.state.progressByBook.set('fp-txt', { anchor: { chapter_index: 1 } });
+    assert.equal(h.savedReaderIndex(book, 2), 1);
+    h.state.progressByBook.set('fp-txt', { anchor: { chapter_index: 9 } });
+    assert.equal(h.savedReaderIndex(book, 2), 0);
+    h.state.progressByBook.set('fp-txt', { anchor: { page_index: 1 } });
+    assert.equal(h.savedReaderIndex({ fingerprint: 'fp-txt', format: 'cbz' }, 4), 1);
+    assert.equal(h.savedReaderIndex(book, 4), 0, 'txt 不使用漫画页锚点');
+  });
+});
+
+describe('TXT 目录规则设置', () => {
+  it('读取设置、测试预览、保存后重载书库', async () => {
+    const puts = [];
+    const h = readerHarness([], puts);
+    await h.loadBooks(true);
+    await h.openRuleModal();
+    assert.equal(h.el('ruleModal').hidden, false);
+    assert.equal(h.el('ruleInput').value, '^第.+章');
+    assert.match(h.el('ruleBookSelect').innerHTML, /测试小说/);
+    assert.equal(h.el('ruleTestBtn').disabled, false);
+
+    // DOM 桩不会像浏览器那样自动选中第一项，显式赋值
+    h.el('ruleBookSelect').value = 'fp-txt';
+    await h.testTxtRule();
+    assert.match(h.el('rulePreview').innerHTML, /匹配到 2 章/);
+    assert.match(h.el('rulePreview').innerHTML, /卷二 落幕/);
+
+    await h.saveTxtRule();
+    assert.equal(puts.length, 1);
+    assert.deepEqual(puts[0], { txt_chapter_rule: '^第.+章' });
+    assert.equal(h.el('ruleModal').hidden, true);
+    assert.match(h.el('toast').textContent, /重新解析了 1 本 TXT/);
+  });
+
+  it('恢复默认：清空规则后保存为空字符串', async () => {
+    const puts = [];
+    const h = readerHarness([], puts);
+    await h.loadBooks(true);
+    await h.openRuleModal();
+    h.el('ruleInput').value = '';
+    await h.saveTxtRule();
+    assert.deepEqual(puts[0], { txt_chapter_rule: '' });
+    assert.match(h.el('toast').textContent, /已恢复默认规则/);
   });
 });

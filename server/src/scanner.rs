@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use read_core::model::BookFormat;
-use read_core::parser::parse_book_file;
+use read_core::parser::parse_book_file_with_rule;
 use serde::Serialize;
 use walkdir::WalkDir;
 
@@ -113,6 +113,12 @@ fn scan_root(
         return;
     }
 
+    let txt_rule = db
+        .get_setting("txt_chapter_rule")
+        .ok()
+        .flatten()
+        .filter(|r| !r.trim().is_empty());
+
     for entry in WalkDir::new(root).follow_links(true).into_iter().flatten() {
         if !entry.file_type().is_file() {
             continue;
@@ -128,7 +134,7 @@ fn scan_root(
         progress.scanned.fetch_add(1, Ordering::Relaxed);
         let path_str = path.to_string_lossy().into_owned();
 
-        match parse_book_file(path) {
+        match parse_book_file_with_rule(path, txt_rule.as_deref()) {
             Ok(parsed) => {
                 if matches!(
                     db.is_excluded(&parsed.metadata.fingerprint, &path_str),
