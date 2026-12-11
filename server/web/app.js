@@ -184,6 +184,8 @@ async function loadBooks(reset = true) {
     state.selectedBooks.clear();
     syncLibBatchBar();
     $('status').textContent = '正在加载书库...';
+    $('bookCount').textContent = '';
+    renderSkeletons();
   }
   $('loadMoreBtn').disabled = true;
 
@@ -197,22 +199,41 @@ async function loadBooks(reset = true) {
     state.bookTotal = count.total;
     renderBooks();
   } catch (err) {
-    if (seq === state.loadSeq) $('status').textContent = `加载失败：${err.message}`;
+    if (seq === state.loadSeq) {
+      $('status').textContent = `加载失败：${err.message}`;
+      $('grid').innerHTML = '';
+    }
   } finally {
     if (seq === state.loadSeq) $('loadMoreBtn').disabled = false;
   }
 }
 
+function renderSkeletons(count = 10) {
+  $('grid').innerHTML = Array.from({ length: count }, () => `
+    <article class="card skeleton" aria-hidden="true">
+      <div class="sk sk-cover"></div>
+      <div class="sk sk-line"></div>
+      <div class="sk sk-line short"></div>
+      <div class="card-foot"><div class="sk sk-line short" style="width:70%"></div></div>
+    </article>
+  `).join('');
+}
+
 function renderBooks() {
   const grid = $('grid');
   if (!state.books.length) {
-    grid.innerHTML = '';
     const filtered = Boolean(state.bookQuery || state.bookFormat || state.bookSource || state.bookAssigned);
-    $('status').textContent = filtered
-      ? '没有匹配的书籍，试试调整搜索或筛选条件。'
-      : '书库为空：上传 EPUB / TXT / CBZ 或把文件放进 /books 后扫描。';
-    $('bookCount').textContent = '';
+    $('status').textContent = '';
+    $('bookCount').textContent = '共 0 本';
     $('loadMoreBtn').hidden = true;
+    grid.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-state-icon">${filtered ? '🔍' : '📚'}</div>
+        <p class="empty-state-title">${filtered ? '没有匹配的书籍' : '书库还是空的'}</p>
+        <p class="empty-state-hint">${filtered
+          ? '试试调整搜索关键词、格式或来源筛选。'
+          : '拖拽 EPUB / TXT / CBZ 文件到上方上传，或把文件放进 /books 目录后点击「扫描书库」。'}</p>
+      </div>`;
     return;
   }
 
@@ -224,17 +245,17 @@ function renderBooks() {
     const pct = bookProgress(book.fingerprint);
     const pctText = pct == null ? '' : `${Math.round(pct * 100)}%`;
     return `
-    <article class="card" data-fp="${escapeHtml(book.fingerprint)}">
+    <article class="card" data-fp="${escapeHtml(book.fingerprint)}" tabindex="0" role="button" aria-label="${escapeHtml(book.title)}">
       <div class="card-pick">
-        <input type="checkbox" data-pick-book="${escapeHtml(book.fingerprint)}" title="选择这本书" ${state.selectedBooks.has(book.fingerprint) ? 'checked' : ''} />
+        <input type="checkbox" data-pick-book="${escapeHtml(book.fingerprint)}" title="选择这本书" aria-label="选择《${escapeHtml(book.title)}》" ${state.selectedBooks.has(book.fingerprint) ? 'checked' : ''} />
       </div>
       <div class="cover">${bookCover(book)}</div>
       <div class="title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</div>
-      <div class="meta">${escapeHtml(book.author || '未知作者')}</div>
+      <div class="meta" title="${escapeHtml(book.author || '未知作者')}">${escapeHtml(book.author || '未知作者')}</div>
       ${pct == null ? '' : `<div class="card-progress" title="已读 ${pctText}"><i style="width:${Math.max(2, pct * 100)}%"></i></div>`}
       <div class="card-foot">
         <span class="badge ${book.source_kind === 'upload' ? 'upload' : ''}">${book.source_kind === 'upload' ? '已上传' : '只读书库'}</span>
-        <span class="meta">${pctText ? `已读 ${pctText} · ` : ''}${String(book.format || '').toUpperCase()} · ${fmtSize(book.file_size)}</span>
+        <span class="meta">${String(book.format || '').toUpperCase()} · ${fmtSize(book.file_size)}${pctText ? ` · ${pctText}` : ''}</span>
       </div>
     </article>
   `;
@@ -242,6 +263,12 @@ function renderBooks() {
 
   grid.querySelectorAll('.card').forEach((card) => {
     card.addEventListener('click', () => openDrawer(card.dataset.fp));
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        openDrawer(card.dataset.fp);
+      }
+    });
   });
   grid.querySelectorAll('[data-pick-book]').forEach((box) => {
     box.addEventListener('click', (event) => event.stopPropagation());
