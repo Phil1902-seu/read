@@ -1,0 +1,28 @@
+services:
+  read-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: read-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      READ_LISTEN: "0.0.0.0:8080"
+      READ_BOOKS_DIR: "/books"
+      READ_DATA_DIR: "/data"
+      READ_SCAN_ON_START: "true"
+      # 可选：外网访问时建议取消注释并设置强密码
+      # READ_AUTH_TOKEN: "change-me-to-a-strong-token"
+      RUST_LOG: "info"
+    volumes:
+      # 左侧替换为飞牛 NAS 上已整理好的电子书目录；必须保持只读。
+      - /vol1/1000/books:/books:ro
+      # 可写数据目录：read.db、covers/ 以及网页上传的 uploads/
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

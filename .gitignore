@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# NAS runtime data
+/server/data/
+/server/sample-books/
+
+# Android / Gradle
+/android/.gradle/
+/android/**/build/
+/android/.idea/
+/android/local.properties
+
+# HarmonyOS
+/harmony/.hvigor/
+/harmony/**/build/
+
+# OS / Editor
+.DS_Store
+*.swp

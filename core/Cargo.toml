@@ -1,0 +1,15 @@
+[package]
+name = "read-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Rust core for Read (fingerprint, EPUB/TXT metadata & chapters, sync models)"
+
+[dependencies]
+encoding_rs = "0.8"
+quick-xml = "0.37"
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
