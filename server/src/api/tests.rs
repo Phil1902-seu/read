@@ -470,7 +470,7 @@ async fn chapter_endpoint_returns_structured_content() {
     let created = app
         .upload(
             "novel.txt",
-            "第一章 开始\n正文第一段。\n\n正文第二段。".as_bytes(),
+            "第一章 开始\n内容第一段。\n\n内容第二段。".as_bytes(),
         )
         .await;
     let created: UploadResponse = json_body(created).await;
@@ -571,7 +571,7 @@ async fn txt_chapter_rule_settings_preview_and_reparse() {
     let created = app
         .upload(
             "novel.txt",
-            "第一章 默认\n正文一\n卷一 风起\n正文二\n卷二 落幕\n正文三".as_bytes(),
+            "第一章 默认\n内容一\n卷一 风起\n内容二\n卷二 落幕\n内容三".as_bytes(),
         )
         .await;
     let created: UploadResponse = json_body(created).await;
@@ -646,8 +646,8 @@ async fn txt_chapter_rule_settings_preview_and_reparse() {
     .await;
     assert_eq!(chapter["title"], "卷二 落幕");
     let text = serde_json::to_string(&chapter["blocks"]).unwrap();
-    assert!(text.contains("正文三"));
-    assert!(!text.contains("正文二"));
+    assert!(text.contains("内容三"));
+    assert!(!text.contains("内容二"));
 
     // 恢复默认规则 → 回到 1 章
     let put = Request::builder()

@@ -375,7 +375,7 @@ function readerHarness(captures = [], settingsPuts = []) {
         settingsPuts.push(body);
         return ok({ txt_chapter_rule: body.txt_chapter_rule, reparsed: 1 });
       }
-      return ok({ txt_chapter_rule: '^第.+章' });
+      return ok({ txt_chapter_rule: '^第.+章', default_txt_chapter_rule: 'DEFAULT-RE' });
     }
     return new Promise(() => {});
   });
@@ -448,6 +448,7 @@ describe('TXT 目录规则设置', () => {
     assert.equal(h.el('ruleModal').hidden, false);
     assert.equal(h.el('ruleInput').value, '^第.+章');
     assert.match(h.el('ruleBookSelect').innerHTML, /测试小说/);
+    assert.equal(h.el('ruleDefault').textContent, 'DEFAULT-RE', '展示内置默认规则');
     assert.equal(h.el('ruleTestBtn').disabled, false);
 
     // DOM 桩不会像浏览器那样自动选中第一项，显式赋值
@@ -536,5 +537,39 @@ describe('样式回归', () => {
     // 否则页面加载后阅读器直接盖住管理台（0.2.0 的实际事故）
     assert.match(css, /#reader\s*\{\s*[^}]*display:\s*flex/);
     assert.match(css, /#reader\[hidden\]\s*\{\s*display:\s*none/);
+  });
+});
+
+describe('目录规则入口（书籍抽屉二级菜单）', () => {
+  it('TXT 书籍抽屉显示目录规则按钮，弹窗预选当前书', async () => {
+    const h = readerHarness();
+    await h.loadBooks(true);
+    await h.openDrawer('fp-txt');
+    assert.equal(h.el('drawerRuleBtn').hidden, false, 'TXT 书籍显示入口');
+    await h.openRuleModal('fp-txt');
+    assert.equal(h.el('ruleModal').hidden, false);
+    assert.equal(h.el('ruleBookSelect').value, 'fp-txt', '测试书籍预选当前书');
+  });
+
+  it('EPUB 书籍抽屉隐藏目录规则按钮', async () => {
+    const h = createHarness();
+    const book = sampleBook({ fingerprint: 'fp-epub', format: 'epub', title: '仅 EPUB' });
+    h.setFetch((url) => {
+      if (url.includes('/books/count')) return Promise.resolve(jsonResponse({ total: 1 }));
+      if (url === '/api/v1/books/fp-epub') return Promise.resolve(jsonResponse({ ...book, chapters: [] }));
+      if (url.includes('/books?')) return Promise.resolve(jsonResponse([book]));
+      return new Promise(() => {});
+    });
+    await h.loadBooks(true);
+    await h.openDrawer('fp-epub');
+    assert.equal(h.el('drawerRuleBtn').hidden, true, '非 TXT 不显示入口');
+  });
+
+  it('首页工具栏不再有 TXT 目录规则按钮', () => {
+    const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const js = fs.readFileSync(APP_PATH, 'utf8');
+    assert.ok(!html.includes('txtRuleBtn'), '工具栏入口已移除');
+    assert.ok(!js.includes('txtRuleBtn'), 'JS 中无残留绑定');
+    assert.ok(html.includes('drawerRuleBtn'), '入口位于书籍抽屉');
   });
 });

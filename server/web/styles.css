@@ -819,3 +819,6 @@ details[open] summary { margin-bottom: 6px; }
 .rule-preview { max-height: 240px; overflow: auto; margin-top: 6px; }
 .rule-chapters { margin: 4px 0 0; padding-left: 22px; font-size: 13px; line-height: 1.8; }
 .rule-body .modal-actions { margin-top: 16px; }
+.rule-default { margin-top: 12px; font-size: 12px; }
+.rule-default summary { color: var(--muted); }
+.rule-default code { display: block; margin-top: 8px; padding: 10px; background: var(--bg); border-radius: 8px; font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; user-select: all; }

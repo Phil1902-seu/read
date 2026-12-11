@@ -1,7 +1,7 @@
 services:
   read:
     build: .
-    image: read-nas:0.2.1
+    image: read-nas:0.2.2
     container_name: read-nas
     ports:
       - "8080:8080"

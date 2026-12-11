@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use read_core::model::BookFormat;
 use read_core::parser::comic::read_comic_page;
-use read_core::parser::txt::{detect_txt_chapters_with_rule, validate_txt_rule};
+use read_core::parser::txt::{detect_txt_chapters_with_rule, validate_txt_rule, DEFAULT_TXT_CHAPTER_RULE};
 use read_core::parser::{parse_book_file_with_rule, read_book_chapter_with_rule};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -463,6 +463,7 @@ async fn get_chapter(
 #[derive(Serialize, Deserialize)]
 struct SettingsResponse {
     txt_chapter_rule: String,
+    default_txt_chapter_rule: String,
 }
 
 #[derive(Deserialize)]
@@ -505,6 +506,7 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> Result<Json<Setting
         .unwrap_or_default();
     Ok(Json(SettingsResponse {
         txt_chapter_rule: rule,
+        default_txt_chapter_rule: DEFAULT_TXT_CHAPTER_RULE.to_string(),
     }))
 }
 

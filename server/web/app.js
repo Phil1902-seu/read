@@ -445,6 +445,7 @@ async function openDrawer(fingerprint) {
   $('editAuthor').value = book.author || '';
   $('editDescription').value = book.description || '';
   $('editLanguage').value = book.language || '';
+  $('drawerRuleBtn').hidden = book.format !== 'txt';
   $('drawerMeta').textContent = `${book.fingerprint} · ${book.file_path || ''}`;
   const pct = bookProgress(book.fingerprint);
   $('drawerInfo').textContent = [
@@ -810,17 +811,21 @@ function closeReader() {
 /* TXT chapter rule settings                                           */
 /* ------------------------------------------------------------------ */
 
-async function openRuleModal() {
+async function openRuleModal(preferFingerprint = '') {
   $('ruleModal').hidden = false;
   $('rulePreview').innerHTML = '';
   const txtBooks = state.books.filter((b) => b.format === 'txt');
   $('ruleBookSelect').innerHTML = txtBooks.length
     ? txtBooks.map((b) => `<option value="${escapeHtml(b.fingerprint)}">${escapeHtml(b.title)}</option>`).join('')
     : '<option value="">（当前列表没有 TXT 书籍）</option>';
+  if (preferFingerprint && txtBooks.some((b) => b.fingerprint === preferFingerprint)) {
+    $('ruleBookSelect').value = preferFingerprint;
+  }
   $('ruleTestBtn').disabled = !txtBooks.length;
   try {
     const settings = await api('/settings');
     $('ruleInput').value = settings.txt_chapter_rule || '';
+    $('ruleDefault').textContent = settings.default_txt_chapter_rule || '';
   } catch (err) {
     toast(`读取设置失败：${err.message}`);
   }
@@ -2193,7 +2198,9 @@ function init() {
     if (state.reader) loadReaderChapter(Number($('readerChapterSelect').value) || 0);
   });
 
-  $('txtRuleBtn').addEventListener('click', openRuleModal);
+  $('drawerRuleBtn').addEventListener('click', () => {
+    if (state.editing) openRuleModal(state.editing.fingerprint);
+  });
   $('ruleClose').addEventListener('click', closeRuleModal);
   $('ruleCancelBtn').addEventListener('click', closeRuleModal);
   $('ruleTestBtn').addEventListener('click', testTxtRule);

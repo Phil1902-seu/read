@@ -1,11 +1,23 @@
 use std::path::Path;
+use std::sync::OnceLock;
 
 use encoding_rs::{GB18030, UTF_16BE, UTF_16LE, UTF_8};
-use regex::Regex;
+use fancy_regex::Regex;
 
 use crate::model::{BookFormat, BookMetadata, ChapterInfo};
 use crate::parser::ParsedBook;
 use crate::{CoreError, Result};
+
+/// 内置默认目录规则：采用开源阅读（Legado）`defaultData/txtTocRule.json` 中
+/// id=-2「目录」的常用规则原文（含负向前瞻，故使用 fancy-regex）。
+/// 另通过 [`is_supplemental_heading`] 补充其未覆盖的 Chapter N、第 X 回/幕、前言/序等。
+pub const DEFAULT_TXT_CHAPTER_RULE: &str = r"^[ 　\t]{0,4}(?:序章|楔子|正文(?!完|结)|终章|后记|尾声|番外|第\s{0,4}[\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\s{0,4}(?:章|节(?!课)|卷|集(?![合和])|部(?![分赛游])|篇(?!张))).{0,30}$";
+
+static DEFAULT_RULE_RE: OnceLock<Regex> = OnceLock::new();
+
+fn default_rule_re() -> &'static Regex {
+    DEFAULT_RULE_RE.get_or_init(|| Regex::new(DEFAULT_TXT_CHAPTER_RULE).expect("valid built-in txt rule"))
+}
 
 pub fn parse_txt(
     path: &Path,
@@ -67,14 +79,16 @@ pub fn decode_txt_bytes(raw: &[u8]) -> String {
     gb_cow.into_owned()
 }
 
-/// Splits UTF-8 normalized TXT content into chapters using common Chinese/English heading heuristics.
+/// Splits TXT content into chapters with the built-in defaults: the Legado common
+/// rule ([`DEFAULT_TXT_CHAPTER_RULE`]) plus supplemental headings.
 pub fn detect_txt_chapters(text: &str) -> Vec<ChapterInfo> {
     detect_txt_chapters_with_rule(text, None).expect("built-in chapter heuristics never fail")
 }
 
 /// Same as [`detect_txt_chapters`], but a non-empty `rule` replaces the built-in
-/// heuristics: any non-empty trimmed line (≤128 chars) matching the regex becomes
-/// a chapter heading. Returns an error when the regex does not compile.
+/// defaults: any non-empty trimmed line (≤128 chars) matching the regex becomes
+/// a chapter heading. Supports look-around (fancy-regex), compatible with Legado
+/// rule syntax. Returns an error when the regex does not compile.
 pub fn detect_txt_chapters_with_rule(text: &str, rule: Option<&str>) -> Result<Vec<ChapterInfo>> {
     let custom = match rule.map(str::trim).filter(|r| !r.is_empty()) {
         Some(pattern) => Some(
@@ -89,9 +103,17 @@ pub fn detect_txt_chapters_with_rule(text: &str, rule: Option<&str>) -> Result<V
 
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
-        let heading = match &custom {
-            Some(re) => !trimmed.is_empty() && trimmed.chars().count() <= 128 && re.is_match(trimmed),
-            None => is_chapter_heading(trimmed),
+        let heading = if trimmed.is_empty() || trimmed.chars().count() > 128 {
+            false
+        } else {
+            match &custom {
+                Some(re) => re.is_match(trimmed).unwrap_or(false),
+                // 默认 = Legado 常用目录规则 + 补充规则（回/幕、Chapter N、序/前言）
+                None => {
+                    default_rule_re().is_match(trimmed).unwrap_or(false)
+                        || is_supplemental_heading(trimmed)
+                }
+            }
         };
         if heading {
             let idx = chapters.len();
@@ -127,11 +149,14 @@ pub fn validate_txt_rule(rule: &str) -> Result<()> {
         .map_err(|e| CoreError::InvalidFormat(format!("invalid txt chapter rule: {e}")))
 }
 
-fn is_chapter_heading(line: &str) -> bool {
+/// 补充标题规则：仅覆盖 Legado 默认规则未包含的形式，避免把其负向前瞻
+/// 排除的“第2集合”“第4部分”等重新匹配进来。
+fn is_supplemental_heading(line: &str) -> bool {
     if line.is_empty() || line.chars().count() > 48 {
         return false;
     }
 
+    // 第 X 回 / 第 X 幕
     if let Some(rest) = line.strip_prefix('第') {
         let mut chars = rest.chars().peekable();
         let mut num_len = 0;
@@ -145,7 +170,7 @@ fn is_chapter_heading(line: &str) -> bool {
         }
         if num_len > 0 {
             if let Some(unit) = chars.next() {
-                if "章节回卷集部篇幕".contains(unit) {
+                if "回幕".contains(unit) {
                     return true;
                 }
             }
@@ -161,7 +186,7 @@ fn is_chapter_heading(line: &str) -> bool {
             .unwrap_or(false);
     }
 
-    matches!(line, "序" | "序章" | "楔子" | "前言" | "后记" | "尾声" | "番外")
+    matches!(line, "序" | "前言")
 }
 
 #[cfg(test)]
@@ -170,7 +195,7 @@ mod tests {
 
     #[test]
     fn detects_chinese_and_english_chapters() {
-        let sample = "楔子\n一些开篇内容\n第一章 风起\n正文一\n第十二回 落幕\n正文二\nChapter 3 Finale\n结束";
+        let sample = "楔子\n一些开篇内容\n第一章 风起\n内容一\n第十二回 落幕\n内容二\nChapter 3 Finale\n结束";
         let chapters = detect_txt_chapters(sample);
         assert_eq!(chapters.len(), 4);
         assert_eq!(chapters[0].title, "楔子");
@@ -200,8 +225,8 @@ mod tests {
 
     #[test]
     fn custom_rule_empty_and_invalid_cases() {
-        // 空规则回退到内置启发式
-        let chapters = detect_txt_chapters_with_rule("第一章 风起\n正文", Some("  ")).unwrap();
+        // 空规则回退到内置默认规则
+        let chapters = detect_txt_chapters_with_rule("第一章 风起\n内容", Some("  ")).unwrap();
         assert_eq!(chapters.len(), 1);
         // 无命中时仍为整本书生成正文章节
         let chapters = detect_txt_chapters_with_rule("没有标题\n只有正文", Some(r"^第.+章")).unwrap();
@@ -225,6 +250,32 @@ mod tests {
         // CRLF 下 byte_offset 仍指向原始字节位置
         let second = chapters[1].byte_offset.unwrap() as usize;
         assert!(sample[second..].starts_with("卷二 落幕"));
+    }
+
+    #[test]
+    fn default_rule_covers_legado_common_forms() {
+        // Legado 默认「目录」规则的常见命中形式
+        let sample = "第 12 章 风起\n内容\n第壹佰章 大宗\n内容\n第3节 小节\n内容\n终章\n内容\n第2集 标题\n内容\n正文 第1章\n内容";
+        let chapters = detect_txt_chapters(sample);
+        let titles: Vec<&str> = chapters.iter().map(|c| c.title.as_str()).collect();
+        assert!(titles.contains(&"第 12 章 风起"), "数字两侧允许空白");
+        assert!(titles.contains(&"第壹佰章 大宗"), "大写中文数字");
+        assert!(titles.contains(&"第3节 小节"));
+        assert!(titles.contains(&"终章"));
+        assert!(titles.contains(&"第2集 标题"));
+        assert!(titles.contains(&"正文 第1章"));
+
+        // 负向前瞻排除：课/集合/部分等不应成为章节
+        let negatives = detect_txt_chapters("第3节课\n第2集合\n第4部分\n正文完\n");
+        assert_eq!(negatives.len(), 1, "全部不命中时仅有兜底正文章节");
+        assert_eq!(negatives[0].title, "正文");
+
+        // 旧启发式补充仍然有效：英文 Chapter、回/幕、前言
+        let extra = detect_txt_chapters("前言\n内容\nChapter 3 Finale\n内容\n第五回 对决\n内容\n前言结束");
+        let titles: Vec<&str> = extra.iter().map(|c| c.title.as_str()).collect();
+        assert!(titles.contains(&"前言"));
+        assert!(titles.contains(&"Chapter 3 Finale"));
+        assert!(titles.contains(&"第五回 对决"));
     }
 
     #[test]
