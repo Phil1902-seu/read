@@ -474,3 +474,57 @@ describe('TXT 目录规则设置', () => {
     assert.match(h.el('toast').textContent, /已恢复默认规则/);
   });
 });
+
+describe('TXT 目录规则异常路径', () => {
+  it('书库没有 TXT 书籍时禁用测试按钮并提示', async () => {
+    const h = createHarness();
+    h.setFetch((url) => {
+      if (url.includes('/books/count')) return Promise.resolve(jsonResponse({ total: 1 }));
+      if (url.includes('/books?')) {
+        return Promise.resolve(jsonResponse([sampleBook({ fingerprint: 'fp-epub', format: 'epub', title: '仅 EPUB' })]));
+      }
+      if (url === '/api/v1/settings') return Promise.resolve(jsonResponse({ txt_chapter_rule: '' }));
+      return new Promise(() => {});
+    });
+    await h.loadBooks(true);
+    await h.openRuleModal();
+    assert.equal(h.el('ruleTestBtn').disabled, true);
+    assert.match(h.el('ruleBookSelect').innerHTML, /当前列表没有 TXT 书籍/);
+    // 没有可选书籍时测试直接返回，不写预览区
+    await h.testTxtRule();
+    assert.equal(h.el('rulePreview').innerHTML, '');
+  });
+
+  it('规则测试失败时展示服务端错误信息', async () => {
+    const h = readerHarness();
+    await h.loadBooks(true);
+    await h.openRuleModal();
+    h.el('ruleBookSelect').value = 'fp-txt';
+    h.setFetch(() => Promise.resolve({
+      ok: false,
+      status: 422,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ error: 'invalid txt chapter rule: unclosed character class' }),
+    }));
+    await h.testTxtRule();
+    assert.match(h.el('rulePreview').innerHTML, /测试失败/);
+    assert.match(h.el('rulePreview').innerHTML, /unclosed character class/);
+    // 失败不改变弹窗与输入状态
+    assert.equal(h.el('ruleModal').hidden, false);
+  });
+
+  it('保存失败时 toast 报错且弹窗保持打开', async () => {
+    const h = readerHarness();
+    await h.loadBooks(true);
+    await h.openRuleModal();
+    h.setFetch(() => Promise.resolve({
+      ok: false,
+      status: 422,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ error: 'invalid txt chapter rule' }),
+    }));
+    await h.saveTxtRule();
+    assert.match(h.el('toast').textContent, /保存失败：invalid txt chapter rule/);
+    assert.equal(h.el('ruleModal').hidden, false);
+  });
+});

@@ -660,3 +660,91 @@ async fn txt_chapter_rule_settings_preview_and_reparse() {
     assert_eq!(updated.reparsed, 1);
     assert_eq!(updated.txt_chapter_rule, "");
 }
+
+#[tokio::test]
+async fn txt_rule_error_paths_and_upload_follows_saved_rule() {
+    let app = TestApp::new("txtrule2");
+
+    // 预览非法规则 → 422（规则校验先于书籍查询）
+    let bad_preview = Request::builder()
+        .method("POST")
+        .uri("/api/v1/settings/txt-rule/preview")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "rule": "[", "fingerprint": "rf1:none" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.call(bad_preview).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 预览不存在的书籍 → 404
+    let missing = Request::builder()
+        .method("POST")
+        .uri("/api/v1/settings/txt-rule/preview")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "rule": "", "fingerprint": "rf1:none" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.call(missing).await.status(), StatusCode::NOT_FOUND);
+
+    // 保存自定义规则后，新上传的 TXT 也按该规则解析（上传路径覆盖）
+    let put = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/settings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "txt_chapter_rule": "^第[0-9]+章" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.call(put).await.status(), StatusCode::OK);
+
+    let created = app
+        .upload(
+            "novel2.txt",
+            "前言\n开头\n第1章 起\n内容一\n第2章 终\n内容二\n第10章 番外\n内容三".as_bytes(),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: UploadResponse = json_body(created).await;
+    let fp = created.book.fingerprint.clone();
+
+    let detail: serde_json::Value = json_body(
+        app.call(
+            Request::builder()
+                .uri(format!("/api/v1/books/{fp}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    let chapters = detail["chapters"].as_array().unwrap();
+    // 内置规则会把“前言”识别为章节；自定义规则替换后只命中三个数字章节
+    assert_eq!(chapters.len(), 3);
+    assert_eq!(chapters[0]["title"], "第1章 起");
+    assert_eq!(chapters[2]["title"], "第10章 番外");
+
+    // 设置可读回
+    let settings: SettingsResponse = json_body(
+        app.call(Request::builder().uri("/api/v1/settings").body(Body::empty()).unwrap())
+            .await,
+    )
+    .await;
+    assert_eq!(settings.txt_chapter_rule, "^第[0-9]+章");
+
+    // 上传后的章节内容与自定义规则一致：第1章不包含“前言”之前的正文
+    let chapter: serde_json::Value = json_body(
+        app.call(
+            Request::builder()
+                .uri(format!("/api/v1/books/{fp}/chapters/0"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(chapter["title"], "第1章 起");
+    let text = serde_json::to_string(&chapter["blocks"]).unwrap();
+    assert!(text.contains("内容一"));
+    assert!(!text.contains("前言"));
+}

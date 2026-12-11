@@ -213,4 +213,29 @@ mod tests {
         assert!(validate_txt_rule("").is_ok());
         assert!(validate_txt_rule(r"^第[0-9]+章").is_ok());
     }
+
+    #[test]
+    fn custom_rule_handles_crlf_and_skips_long_lines() {
+        let long_heading = format!("卷{}", "长".repeat(200));
+        let sample = format!("卷一 风起\r\n正文一\r\n{long_heading}\r\n不应命中\r\n卷二 落幕\r\n正文二\r\n");
+        let chapters = detect_txt_chapters_with_rule(&sample, Some(r"^卷")).unwrap();
+        assert_eq!(chapters.len(), 2, "超过 128 字符的行不算章节");
+        assert_eq!(chapters[0].title, "卷一 风起", "CRLF 的 \\r 应被去除");
+        assert_eq!(chapters[1].title, "卷二 落幕");
+        // CRLF 下 byte_offset 仍指向原始字节位置
+        let second = chapters[1].byte_offset.unwrap() as usize;
+        assert!(sample[second..].starts_with("卷二 落幕"));
+    }
+
+    #[test]
+    fn custom_rule_uses_partial_match_semantics() {
+        // regex.is_match 是包含匹配，^/$ 锚点由用户自己控制
+        let sample = "第一章\n正文\n终章\n正文\n第一章 重复出现\n正文";
+        let chapters = detect_txt_chapters_with_rule(sample, Some("章$")).unwrap();
+        assert_eq!(chapters.len(), 2, "只有以“章”结尾的行命中");
+        assert_eq!(chapters[0].title, "第一章");
+        assert_eq!(chapters[1].title, "终章");
+        let anchored = detect_txt_chapters_with_rule(sample, Some(r"^第[0-9一二三四五六七八九十]+章$")).unwrap();
+        assert_eq!(anchored.len(), 1);
+    }
 }
