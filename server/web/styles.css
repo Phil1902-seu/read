@@ -122,6 +122,7 @@ section[hidden] { display: none !important; }
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
+  position: relative;
   box-shadow: var(--shadow);
   transition: border-color .15s ease, transform .15s ease;
 }
@@ -406,8 +407,17 @@ summary { cursor: pointer; font-size: 14px; }
   border-bottom: 1px solid var(--border);
   font-size: 13px;
 }
+.batch-bar[hidden] { display: none; }
 .batch-check { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
 .pick-box { margin: 0; flex: none; }
+
+.card-pick { position: absolute; top: 8px; left: 8px; z-index: 2; }
+.card-pick input { width: 16px; height: 16px; opacity: .5; cursor: pointer; }
+.card:hover .card-pick input, .card-pick input:checked { opacity: 1; }
+.card-progress { height: 4px; border-radius: 2px; background: var(--bg); overflow: hidden; }
+.card-progress i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.progress-tag { color: var(--accent); white-space: nowrap; }
+.stats-toolbar { margin-bottom: 14px; }
 
 #toast {
   position: fixed;

@@ -53,6 +53,13 @@
       </select>
     </div>
 
+    <div id="libBatchBar" class="batch-bar" hidden>
+      <span class="meta">已选 <b id="libBatchCount">0</b> 本</span>
+      <button id="libAddShelfBtn" class="small">加入书架</button>
+      <button id="libDeleteBtn" class="danger small">删除</button>
+      <button id="libClearBtn" class="ghost small">取消</button>
+    </div>
+
     <div class="list-head">
       <div id="status" class="status">正在加载...</div>
       <div id="bookCount" class="meta"></div>
@@ -90,6 +97,15 @@
   </section>
 
   <section id="view-stats" hidden>
+    <div class="toolbar stats-toolbar">
+      <select id="statRange" aria-label="统计时间范围">
+        <option value="7">近 7 天</option>
+        <option value="30" selected>近 30 天</option>
+        <option value="90">近 90 天</option>
+        <option value="365">近 1 年</option>
+      </select>
+      <button id="statRefresh" class="ghost small">刷新</button>
+    </div>
     <div class="stat-hero">
       <div class="cell"><span>总阅读时长</span><b id="statTotal">--</b></div>
       <div class="cell"><span>会话数</span><b id="statSessions">--</b></div>
@@ -126,6 +142,7 @@
       <label>更换封面<input id="coverInput" type="file" accept="image/*" /></label>
     </div>
     <label>简介<textarea id="editDescription" rows="4"></textarea></label>
+    <p id="drawerInfo" class="meta"></p>
     <div class="section-title">
       章节目录
       <span id="chapterCount" class="count"></span>
@@ -133,6 +150,8 @@
     <div id="drawerChapters" class="chapter-list"></div>
     <div class="drawer-actions">
       <button id="saveBook">保存</button>
+      <button id="downloadBook" class="ghost">下载</button>
+      <button id="addToShelfBtn" class="ghost">加入书架</button>
       <button id="deleteBook" class="danger">删除</button>
       <button id="closeDrawer2" class="ghost">取消</button>
     </div>

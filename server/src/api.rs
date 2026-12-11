@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeFile;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
 
 use crate::db::{
     BookQuery, BookSort, BookSourceFilter, BookSourceKind, BookSummary, BookUpdatePatch, Database,
@@ -150,6 +152,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/styles.css", get(web_styles))
         .route("/assets/app.js", get(web_app))
         .nest("/api/v1", api)
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -158,7 +165,7 @@ async fn auth_guard(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     if req.uri().path().ends_with("/health") {
         return Ok(next.run(req).await);
     }
@@ -174,7 +181,11 @@ async fn auth_guard(
     if provided == Some(expected) {
         Ok(next.run(req).await)
     } else {
-        Err(StatusCode::UNAUTHORIZED)
+        Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "未授权：请填写访问令牌" })),
+        )
+            .into_response())
     }
 }
 

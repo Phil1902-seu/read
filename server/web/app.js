@@ -24,6 +24,9 @@ const state = {
   scanning: false,
   drag: null,
   selected: new Set(),
+  selectedBooks: new Set(),
+  progressByBook: new Map(),
+  statsDays: 30,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -127,6 +130,26 @@ function bookLookup(fingerprint) {
     || null;
 }
 
+function bookProgress(fingerprint) {
+  const entry = state.progressByBook.get(fingerprint);
+  const value = entry && entry.anchor ? Number(entry.anchor.progress) : NaN;
+  if (!Number.isFinite(value)) return null;
+  return Math.min(1, Math.max(0, value));
+}
+
+function applyProgress(list) {
+  state.progressByBook = new Map((list || []).map((entry) => [entry.book_fingerprint, entry]));
+}
+
+async function loadProgress() {
+  try {
+    const data = await api('/sync/pull?since=0');
+    applyProgress(data.progress);
+  } catch (_) {
+    // Reading progress is optional; the library still renders without it.
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Library                                                             */
 /* ------------------------------------------------------------------ */
@@ -149,6 +172,8 @@ async function loadBooks(reset = true) {
   const countParams = bookFilterParams();
 
   if (reset) {
+    state.selectedBooks.clear();
+    syncLibBatchBar();
     $('status').textContent = '正在加载书库...';
   }
   $('loadMoreBtn').disabled = true;
@@ -186,22 +211,87 @@ function renderBooks() {
   $('bookCount').textContent = `共 ${state.bookTotal} 本`;
   $('loadMoreBtn').hidden = state.books.length >= state.bookTotal;
 
-  grid.innerHTML = state.books.map((book) => `
+  grid.innerHTML = state.books.map((book) => {
+    const pct = bookProgress(book.fingerprint);
+    const pctText = pct == null ? '' : `${Math.round(pct * 100)}%`;
+    return `
     <article class="card" data-fp="${escapeHtml(book.fingerprint)}">
+      <div class="card-pick">
+        <input type="checkbox" data-pick-book="${escapeHtml(book.fingerprint)}" title="选择这本书" ${state.selectedBooks.has(book.fingerprint) ? 'checked' : ''} />
+      </div>
       <div class="cover">${bookCover(book)}</div>
       <div class="title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</div>
       <div class="meta">${escapeHtml(book.author || '未知作者')}</div>
+      ${pct == null ? '' : `<div class="card-progress" title="已读 ${pctText}"><i style="width:${Math.max(2, pct * 100)}%"></i></div>`}
       <div class="card-foot">
         <span class="badge ${book.source_kind === 'upload' ? 'upload' : ''}">${book.source_kind === 'upload' ? '已上传' : '只读书库'}</span>
-        <span class="meta">${String(book.format || '').toUpperCase()} · ${fmtSize(book.file_size)}</span>
+        <span class="meta">${pctText ? `已读 ${pctText} · ` : ''}${String(book.format || '').toUpperCase()} · ${fmtSize(book.file_size)}</span>
       </div>
     </article>
-  `).join('');
+  `;
+  }).join('');
 
   grid.querySelectorAll('.card').forEach((card) => {
     card.addEventListener('click', () => openDrawer(card.dataset.fp));
   });
+  grid.querySelectorAll('[data-pick-book]').forEach((box) => {
+    box.addEventListener('click', (event) => event.stopPropagation());
+    box.addEventListener('change', () => {
+      if (box.checked) state.selectedBooks.add(box.dataset.pickBook);
+      else state.selectedBooks.delete(box.dataset.pickBook);
+      syncLibBatchBar();
+    });
+  });
   loadCoverImages(grid);
+}
+
+function syncLibBatchBar() {
+  const bar = $('libBatchBar');
+  if (!bar) return;
+  const count = state.selectedBooks.size;
+  bar.hidden = count === 0;
+  if ($('libBatchCount')) $('libBatchCount').textContent = count;
+}
+
+async function batchAddSelectedBooks() {
+  const fingerprints = [...state.selectedBooks];
+  if (!fingerprints.length) return;
+  const added = await addFingerprintsToShelf(fingerprints);
+  if (added > 0) {
+    state.selectedBooks.clear();
+    syncLibBatchBar();
+  }
+}
+
+async function batchDeleteSelectedBooks() {
+  const fingerprints = [...state.selectedBooks];
+  if (!fingerprints.length) return;
+  const books = fingerprints
+    .map((fingerprint) => state.books.find((book) => book.fingerprint === fingerprint))
+    .filter(Boolean);
+  if (!books.length) return;
+
+  const uploads = books.filter((book) => book.source_kind === 'upload');
+  const message = uploads.length
+    ? `将删除 ${books.length} 本书：其中 ${uploads.length} 本网页上传的书籍会同时删除文件且不可恢复，只读书籍会加入忽略列表。继续？`
+    : `将把 ${books.length} 本只读书籍加入忽略列表（之后可在“已忽略书籍”中恢复）。继续？`;
+  if (!confirm(message)) return;
+
+  let failed = 0;
+  for (const book of books) {
+    try {
+      const suffix = book.source_kind === 'upload' ? '?delete_file=true' : '';
+      await api(`/books/${encodeURIComponent(book.fingerprint)}${suffix}`, { method: 'DELETE' });
+    } catch (_) {
+      failed += 1;
+    }
+  }
+
+  state.selectedBooks.clear();
+  syncLibBatchBar();
+  toast(failed ? `已删除 ${books.length - failed} 本，${failed} 本失败` : `已删除 ${books.length} 本书`);
+  await Promise.all([loadBooks(true), loadExcluded()]);
+  if (state.activeShelfId) await loadShelfData();
 }
 
 async function loadExcluded() {
@@ -319,6 +409,14 @@ async function openDrawer(fingerprint) {
   $('editDescription').value = book.description || '';
   $('editLanguage').value = book.language || '';
   $('drawerMeta').textContent = `${book.fingerprint} · ${book.file_path || ''}`;
+  const pct = bookProgress(book.fingerprint);
+  $('drawerInfo').textContent = [
+    book.source_kind === 'upload' ? '网页上传' : '只读书库',
+    String(book.format || '').toUpperCase(),
+    fmtSize(book.file_size),
+    book.updated_at ? `更新于 ${fmtDateTime(book.updated_at)}` : '',
+    pct == null ? '尚未阅读' : `已读 ${Math.round(pct * 100)}%`,
+  ].filter(Boolean).join(' · ');
   $('drawerChapters').innerHTML = '<p class="status">正在加载目录...</p>';
   $('chapterCount').textContent = '';
 
@@ -408,6 +506,32 @@ async function deleteBook() {
     await Promise.all([loadBooks(true), loadExcluded()]);
     if (state.activeShelfId) await loadShelfData();
   } catch (err) { toast(`删除失败：${err.message}`); }
+}
+
+async function downloadBook() {
+  const book = state.editing;
+  if (!book) return;
+  try {
+    const response = await api(`/books/${encodeURIComponent(book.fingerprint)}/file`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${book.title || 'book'}.${book.format || 'txt'}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (err) {
+    toast(`下载失败：${err.message}`);
+  }
+}
+
+async function addCurrentBookToShelf() {
+  const book = state.editing;
+  if (!book) return;
+  const added = await addFingerprintsToShelf([book.fingerprint]);
+  if (added > 0) toast(`《${book.title}》已加入书架`);
 }
 
 function safeHref(href) {
@@ -580,6 +704,7 @@ async function loadShelfData() {
     state.shelves = (data.shelves || []).filter((shelf) => !shelf.deleted_at);
     state.folders = (data.shelf_folders || []).filter((folder) => !folder.deleted_at);
     state.items = (data.shelf_items || []).filter((item) => !item.deleted_at);
+    applyProgress(data.progress);
     state.shelfBooks = books;
     state.unassignedBooks = unassigned;
     state.unassignedTotal = unassignedCount.total;
@@ -602,6 +727,77 @@ async function loadShelfData() {
     renderShelfBody();
   } catch (err) {
     $('shelfBody').innerHTML = `<p class="status">书架加载失败：${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function fetchShelfState() {
+  const data = await api('/sync/pull?since=0');
+  state.shelves = (data.shelves || []).filter((shelf) => !shelf.deleted_at);
+  state.folders = (data.shelf_folders || []).filter((folder) => !folder.deleted_at);
+  state.items = (data.shelf_items || []).filter((item) => !item.deleted_at);
+  return data;
+}
+
+async function addFingerprintsToShelf(fingerprints) {
+  const list = [...new Set(fingerprints)].filter(Boolean);
+  if (!list.length) return 0;
+
+  try {
+    await fetchShelfState();
+  } catch (err) {
+    toast(`读取书架失败：${err.message}`);
+    return 0;
+  }
+  if (!state.shelves.length) {
+    toast('还没有书架，请先到「书架」页新建');
+    return 0;
+  }
+
+  const shelfId = await pickOption(
+    '选择书架',
+    state.shelves.map((shelf) => ({ value: shelf.id, label: shelf.name })),
+  );
+  if (!shelfId) return 0;
+  const folderId = await pickOption('选择文件夹', folderOptions(shelfId));
+  if (folderId === null) return 0;
+
+  const existing = new Set(
+    state.items
+      .filter((item) => item.shelf_id === shelfId)
+      .map((item) => item.book_fingerprint),
+  );
+  const fresh = list.filter((fingerprint) => !existing.has(fingerprint));
+  const skipped = list.length - fresh.length;
+  if (!fresh.length) {
+    toast('所选书籍已在该书架中');
+    return 0;
+  }
+
+  const now = Date.now();
+  let order = state.items.filter((item) => item.shelf_id === shelfId
+    && (item.folder_id || null) === (folderId || null)).length;
+  const newItems = fresh.map((fingerprint) => ({
+    id: newId(),
+    shelf_id: shelfId,
+    folder_id: folderId || null,
+    book_fingerprint: fingerprint,
+    sort_order: order++,
+    created_at: now,
+    updated_at: now,
+    deleted_at: null,
+  }));
+
+  try {
+    await pushSync({ shelf_items: newItems });
+    state.items = state.items.concat(newItems);
+    toast(skipped
+      ? `已加入 ${newItems.length} 本，跳过 ${skipped} 本已存在`
+      : `已加入 ${newItems.length} 本书`);
+    if (state.activeShelfId) loadShelfData();
+    return newItems.length;
+  } catch (err) {
+    toast(`加入书架失败：${err.message}`);
+    return 0;
   }
 }
 
@@ -792,10 +988,12 @@ function renderItemList(shelf, items) {
     const book = bookLookup(item.book_fingerprint);
     const title = book ? book.title : `[已删除] ${item.book_fingerprint}`;
     const itemOptions = folderOptionList(shelf.id, item.folder_id || '');
+    const pct = bookProgress(item.book_fingerprint);
     return `
       <div class="book-row" draggable="true" data-item="${escapeHtml(item.id)}">
         <input type="checkbox" class="pick-box" data-pick="${escapeHtml(item.id)}" ${state.selected.has(item.id) ? 'checked' : ''} />
         <span class="book-row-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+        ${pct == null ? '' : `<span class="meta progress-tag" title="阅读进度">${Math.round(pct * 100)}%</span>`}
         <select class="mini-select" data-move-item="${escapeHtml(item.id)}" title="移动到文件夹">${itemOptions}</select>
         <button class="ghost tiny" data-remove-item="${escapeHtml(item.id)}">移出</button>
       </div>
@@ -1173,12 +1371,16 @@ function renderUnassignedBody() {
     return;
   }
 
-  const rows = state.unassignedBooks.map((book) => `
+  const rows = state.unassignedBooks.map((book) => {
+    const pct = bookProgress(book.fingerprint);
+    return `
     <div class="book-row">
       <span class="book-row-title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)} <span class="meta">${escapeHtml(book.author || '')}</span></span>
+      ${pct == null ? '' : `<span class="meta progress-tag">${Math.round(pct * 100)}%</span>`}
       <button class="ghost tiny" data-assign-book="${escapeHtml(book.fingerprint)}">加入书架</button>
     </div>
-  `).join('');
+  `;
+  }).join('');
   const more = state.unassignedTotal > state.unassignedBooks.length
     ? `<p class="status">仅显示前 ${state.unassignedBooks.length} 本，共 ${state.unassignedTotal} 本。</p>`
     : '';
@@ -1395,10 +1597,11 @@ async function assignBook(fingerprint) {
 
 async function loadStats() {
   try {
-    const stats = await api('/stats?days=30');
+    const days = state.statsDays;
+    const stats = await api(`/stats?days=${days}`);
     $('statTotal').textContent = fmtDuration(stats.total_duration_ms);
     $('statSessions').textContent = stats.session_count;
-    $('statDays').textContent = '近 30 天';
+    $('statDays').textContent = days === 365 ? '近 1 年' : `近 ${days} 天`;
     renderDaily(stats.daily || []);
     renderBookStats(stats.by_book || []);
     renderRecent(stats.recent || []);
@@ -1461,7 +1664,10 @@ function renderRecent(sessions) {
 function switchView(view) {
   document.querySelectorAll('#nav button').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
   ['library', 'shelves', 'stats'].forEach((name) => { $(`view-${name}`).hidden = name !== view; });
-  if (view === 'library' && !state.books.length) loadBooks(true);
+  if (view === 'library') {
+    loadProgress().then(() => { if (state.books.length) renderBooks(); });
+    if (!state.books.length) loadBooks(true);
+  }
   if (view === 'shelves') loadShelfData();
   if (view === 'stats') loadStats();
 }
@@ -1523,6 +1729,14 @@ function init() {
   }));
   $('dropzone').addEventListener('drop', (event) => uploadFiles(event.dataTransfer.files));
 
+  $('libAddShelfBtn').addEventListener('click', batchAddSelectedBooks);
+  $('libDeleteBtn').addEventListener('click', batchDeleteSelectedBooks);
+  $('libClearBtn').addEventListener('click', () => {
+    state.selectedBooks.clear();
+    renderBooks();
+    syncLibBatchBar();
+  });
+
   $('newShelfBtn').addEventListener('click', createShelf);
   $('shelfTree').addEventListener('click', onTreeClick);
   bindTreeDragEvents();
@@ -1531,6 +1745,8 @@ function init() {
   $('closeDrawer2').addEventListener('click', closeDrawer);
   $('saveBook').addEventListener('click', saveBook);
   $('deleteBook').addEventListener('click', deleteBook);
+  $('downloadBook').addEventListener('click', downloadBook);
+  $('addToShelfBtn').addEventListener('click', addCurrentBookToShelf);
   $('coverInput').addEventListener('change', (event) => {
     uploadCover(event.target.files[0]);
     event.target.value = '';
@@ -1544,6 +1760,12 @@ function init() {
   $('previewClose').addEventListener('click', () => { $('preview').hidden = true; });
   $('preview').addEventListener('click', (event) => { if (event.target.id === 'preview') $('preview').hidden = true; });
 
+  $('statRange').addEventListener('change', () => {
+    state.statsDays = Number($('statRange').value) || 30;
+    loadStats();
+  });
+  $('statRefresh').addEventListener('click', loadStats);
+
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     if (!$('preview').hidden) { $('preview').hidden = true; return; }
@@ -1551,6 +1773,7 @@ function init() {
     if (!$('drawer').hidden) closeDrawer();
   });
 
+  loadProgress().then(() => { if (state.books.length) renderBooks(); });
   loadBooks(true);
   loadExcluded();
   resumeScanIfRunning();
