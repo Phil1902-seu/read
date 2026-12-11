@@ -1,7 +1,7 @@
 appname        = read
-version        = 0.1.0
+version        = 0.2.0
 display_name   = Read NAS
-desc           = 书库与阅读同步中心：支持 EPUB / TXT / CBZ 漫画的网页上传与管理、书架整理、阅读进度与标注同步、阅读统计。书库文件存放在「应用文件 → books」共享目录。
+desc           = 书库与阅读同步中心：EPUB / TXT / CBZ 网页上传管理、Web 在线阅读、TXT 目录规则自定义、书架整理、阅读进度与标注同步、阅读统计。书库文件存放在「应用文件 → books」共享目录。
 source         = thirdparty
 platform       = x86
 os_min_version = 0.9.27
@@ -12,4 +12,4 @@ checkport      = true
 service_port   = 8080
 desktop_uidir          = ui
 desktop_applaunchname  = read.Application
-changelog      = 首个版本：书库管理、CBZ 漫画支持、阅读进度/标注同步与阅读统计。
+changelog      = 新增 Web 在线阅读器（文本/漫画、续读、进度同步）与 TXT 目录解析规则设置（自定义正则、测试预览、保存后重解析）。
