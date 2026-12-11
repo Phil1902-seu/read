@@ -1,0 +1,76 @@
+#!/bin/bash
+
+LOG_FILE="${TRIM_PKGVAR}/info.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+BIN="${TRIM_APPDEST}/server/read-server"
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "${LOG_FILE}"
+}
+
+# 端口/令牌优先读 settings.conf（安装向导与应用设置写入），
+# 其次系统注入的 TRIM_SERVICE_PORT，最后默认值，避免改端口后仍监听旧端口。
+load_settings() {
+  if [ -f "${TRIM_PKGETC}/settings.conf" ]; then
+    . "${TRIM_PKGETC}/settings.conf"
+  fi
+  PORT="${PORT:-${TRIM_SERVICE_PORT:-8080}}"
+}
+
+status() {
+  if [ -f "${PID_FILE}" ]; then
+    pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+      return 0
+    fi
+    rm -f "${PID_FILE}"
+  fi
+  return 1
+}
+
+start_process() {
+  if status; then return 0; fi
+  load_settings
+  # 书库目录：共享目录 books（用户在文件管理中可见）；未取到时退回应用数据目录
+  BOOKS_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+  if [ -z "${BOOKS_DIR}" ]; then BOOKS_DIR="${TRIM_PKGVAR}/books"; fi
+  mkdir -p "${TRIM_PKGVAR}" "${BOOKS_DIR}"
+
+  export READ_LISTEN="0.0.0.0:${PORT}"
+  export READ_BOOKS_DIR="${BOOKS_DIR}"
+  export READ_DATA_DIR="${TRIM_PKGVAR}/data"
+  export READ_SCAN_ON_START=true
+  if [ -n "${AUTH_TOKEN}" ]; then export READ_AUTH_TOKEN="${AUTH_TOKEN}"; fi
+
+  log_msg "starting read-server: listen=${READ_LISTEN} books=${READ_BOOKS_DIR}"
+  "${BIN}" >> "${LOG_FILE}" 2>&1 &
+  printf "%s" "$!" > "${PID_FILE}"
+  return 0
+}
+
+stop_process() {
+  log_msg "stopping read-server"
+  if [ -r "${PID_FILE}" ]; then
+    pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+      # 服务对 SIGINT 做优雅退出，先 INT 再兜底 TERM/KILL
+      kill -INT "${pid}" 2>/dev/null
+      count=0
+      while kill -0 "${pid}" 2>/dev/null && [ ${count} -lt 10 ]; do
+        sleep 1
+        count=$((count + 1))
+      done
+      if kill -0 "${pid}" 2>/dev/null; then kill -TERM "${pid}" 2>/dev/null; sleep 2; fi
+      if kill -0 "${pid}" 2>/dev/null; then kill -KILL "${pid}" 2>/dev/null; fi
+    fi
+    rm -f "${PID_FILE}"
+  fi
+  return 0
+}
+
+case "$1" in
+  start)  start_process ;;
+  stop)   stop_process ;;
+  status) if status; then exit 0; else exit 3; fi ;;
+  *)      exit 1 ;;
+esac

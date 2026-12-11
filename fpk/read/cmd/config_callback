@@ -1,0 +1,16 @@
+#!/bin/bash
+
+# 设置页保存后：持久化端口/令牌并重启生效
+PORT="${wizard_port:-8080}"
+AUTH_TOKEN="${wizard_auth_token:-}"
+
+mkdir -p "${TRIM_PKGETC}"
+cat > "${TRIM_PKGETC}/settings.conf" <<EOF
+PORT=${PORT}
+AUTH_TOKEN=${AUTH_TOKEN}
+EOF
+
+bash "${0%/*}/main" stop
+sleep 1
+bash "${0%/*}/main" start
+exit 0

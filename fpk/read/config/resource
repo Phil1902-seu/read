@@ -1,0 +1,12 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "books",
+        "permission": {
+          "rw": ["read"]
+        }
+      }
+    ]
+  }
+}

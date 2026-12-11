@@ -1,0 +1,14 @@
+#!/bin/bash
+
+# 安装后写入应用配置，cmd/main 启动时读取
+mkdir -p "${TRIM_PKGETC}"
+cat > "${TRIM_PKGETC}/settings.conf" <<EOF
+PORT=${wizard_port:-8080}
+AUTH_TOKEN=${wizard_auth_token:-}
+EOF
+
+# 预建书库目录，方便用户直接拷贝书籍
+BOOKS_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+if [ -n "${BOOKS_DIR}" ]; then mkdir -p "${BOOKS_DIR}"; fi
+
+exit 0
