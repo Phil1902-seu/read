@@ -21,6 +21,9 @@ const state = {
   activeFolderId: null,
   editing: null,
   editingChapters: [],
+  scanning: false,
+  drag: null,
+  selected: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -217,8 +220,9 @@ async function loadExcluded() {
       btn.addEventListener('click', async () => {
         try {
           await api(`/books/${encodeURIComponent(btn.dataset.restore)}/restore`, { method: 'POST' });
-          toast('已恢复，重新扫描后重新入库');
-          await Promise.all([loadExcluded(), scanLibrary()]);
+          toast('已恢复，正在重新扫描入库...');
+          await scanLibrary();
+          await loadExcluded();
         } catch (err) { toast(`恢复失败：${err.message}`); }
       });
     });
@@ -228,17 +232,56 @@ async function loadExcluded() {
 }
 
 async function scanLibrary() {
+  if (state.scanning) return;
+  state.scanning = true;
   $('scanBtn').disabled = true;
-  $('status').textContent = '正在扫描 /books 与 /data/uploads ...';
+  $('scanProgress').hidden = false;
+  $('status').textContent = '正在启动扫描 /books 与 /data/uploads ...';
   try {
-    const report = await api('/books/scan', { method: 'POST' });
-    toast(`扫描完成：发现 ${report.scanned}，入库 ${report.indexed}，忽略 ${report.excluded}，失败 ${report.failed}`);
-    await loadBooks(true);
-    if (state.activeShelfId) await loadShelfData();
+    await api('/books/scan', { method: 'POST' });
+    await pollScan();
   } catch (err) {
     $('status').textContent = `扫描失败：${err.message}`;
+    toast(`扫描失败：${err.message}`);
   } finally {
+    state.scanning = false;
     $('scanBtn').disabled = false;
+    $('scanProgress').hidden = true;
+  }
+}
+
+async function pollScan() {
+  for (;;) {
+    const status = await api('/books/scan/status');
+    const progress = status.progress || {};
+    if (status.running) {
+      $('status').textContent = `正在扫描：已处理 ${progress.scanned || 0} 本 · 入库 ${progress.indexed || 0} · 忽略 ${progress.excluded || 0} · 失败 ${progress.failed || 0}`;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      continue;
+    }
+    if (status.error) throw new Error(status.error);
+    const report = status.last_report || progress;
+    toast(`扫描完成：发现 ${report.scanned}，入库 ${report.indexed}，忽略 ${report.excluded}，失败 ${report.failed}`);
+    await Promise.all([loadBooks(true), loadExcluded()]);
+    if (state.activeShelfId) await loadShelfData();
+    return;
+  }
+}
+
+async function resumeScanIfRunning() {
+  try {
+    const status = await api('/books/scan/status');
+    if (!status.running) return;
+    state.scanning = true;
+    $('scanBtn').disabled = true;
+    $('scanProgress').hidden = false;
+    await pollScan();
+  } catch (_) {
+    // Status endpoint unavailable (e.g. older server): stay silent.
+  } finally {
+    state.scanning = false;
+    $('scanBtn').disabled = false;
+    $('scanProgress').hidden = true;
   }
 }
 
@@ -505,6 +548,12 @@ function folderOptions(shelfId, excludeIds = new Set(), includeRoot = true) {
   return options;
 }
 
+function folderOptionList(shelfId, selectedValue = '', excludeIds = new Set()) {
+  return folderOptions(shelfId, excludeIds)
+    .map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === (selectedValue || '') ? 'selected' : ''}>${escapeHtml(option.label)}</option>`)
+    .join('');
+}
+
 async function ensureShelfBooks() {
   const known = new Set(state.shelfBooks.map((book) => book.fingerprint));
   const missing = [...new Set(state.items.map((item) => item.book_fingerprint))]
@@ -520,6 +569,7 @@ async function ensureShelfBooks() {
 
 async function loadShelfData() {
   $('shelfBody').innerHTML = '<p class="status">正在加载书架...</p>';
+  state.selected.clear();
   try {
     const [data, books, unassigned, unassignedCount] = await Promise.all([
       api('/sync/pull?since=0'),
@@ -574,7 +624,7 @@ function renderShelfTree() {
     const shelfActive = state.activeShelfId === shelf.id && !state.activeFolderId;
     const shelfCount = state.items.filter((item) => item.shelf_id === shelf.id).length;
     parts.push(`
-      <div class="node shelf-node ${shelfActive ? 'active' : ''}" data-shelf="${escapeHtml(shelf.id)}">
+      <div class="node shelf-node ${shelfActive ? 'active' : ''}" data-shelf="${escapeHtml(shelf.id)}" draggable="true">
         <span class="node-title">📚 ${escapeHtml(shelf.name)}</span>
         <span class="count">${shelfCount}</span>
         <span class="actions">
@@ -589,7 +639,7 @@ function renderShelfTree() {
       const folderCount = state.items.filter((item) => item.folder_id === folder.id).length;
       const folderActive = state.activeFolderId === folder.id;
       parts.push(`
-        <div class="node folder-node ${folderActive ? 'active' : ''}" data-folder="${escapeHtml(folder.id)}" style="padding-left:${14 + depth * 16}px">
+        <div class="node folder-node ${folderActive ? 'active' : ''}" data-folder="${escapeHtml(folder.id)}" draggable="true" style="padding-left:${14 + depth * 16}px">
           <span class="node-title">📁 ${escapeHtml(folder.name)}</span>
           <span class="count">${folderCount}</span>
           <span class="actions">
@@ -635,6 +685,7 @@ function onTreeClick(event) {
     state.activeShelfId = folder.shelf_id;
     state.activeFolderId = folder.id;
   }
+  state.selected.clear();
   renderShelfTree();
   renderShelfBody();
 }
@@ -663,9 +714,7 @@ function renderShelfBody() {
   const assigned = new Set(state.items.filter((item) => item.shelf_id === shelf.id).map((item) => item.book_fingerprint));
   const candidates = state.shelfBooks.filter((book) => !assigned.has(book.fingerprint));
   const targetFolderId = activeFolder ? activeFolder.id : '';
-  const folderSelect = folderOptions(shelf.id)
-    .map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === targetFolderId ? 'selected' : ''}>${escapeHtml(option.label)}</option>`)
-    .join('');
+  const folderSelect = folderOptionList(shelf.id, targetFolderId);
 
   const picker = candidates.length
     ? `<select id="addBookSelect">${candidates.map((book) => `<option value="${escapeHtml(book.fingerprint)}">${escapeHtml(book.title)}${book.author ? ` · ${escapeHtml(book.author)}` : ''}</option>`).join('')}</select>
@@ -675,6 +724,13 @@ function renderShelfBody() {
 
   $('shelfBody').innerHTML = `
     <div class="toolbar add-book-bar">${picker}</div>
+    <div id="batchBar" class="batch-bar">
+      <label class="batch-check"><input type="checkbox" id="pickAll" /> 全选</label>
+      <span class="meta">已选 <b id="batchCount">0</b> 本</span>
+      <select id="batchFolder" class="mini-select" title="批量移动到的文件夹">${folderSelect}</select>
+      <button id="batchMoveBtn" class="small" disabled>移动</button>
+      <button id="batchRemoveBtn" class="danger small" disabled>移出</button>
+    </div>
     <div id="shelfContent" class="shelf-content"></div>
   `;
 
@@ -684,7 +740,12 @@ function renderShelfBody() {
     if (fingerprint) addShelfItem(shelf.id, folderId, fingerprint);
   });
 
+  $('batchMoveBtn')?.addEventListener('click', batchMoveSelected);
+  $('batchRemoveBtn')?.addEventListener('click', batchRemoveSelected);
+  $('pickAll')?.addEventListener('change', toggleSelectAll);
+
   renderShelfContent(shelf, activeFolder ? activeFolder.id : null);
+  syncBatchBar();
 }
 
 function renderShelfContent(shelf, rootFolderId) {
@@ -727,16 +788,13 @@ function renderFolderBlock(shelf, folder, depth) {
 
 function renderItemList(shelf, items) {
   if (!items.length) return '<p class="empty">空</p>';
-  const options = folderOptions(shelf.id)
-    .map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`)
-    .join('');
   return `<div class="book-rows">${items.map((item) => {
     const book = bookLookup(item.book_fingerprint);
     const title = book ? book.title : `[已删除] ${item.book_fingerprint}`;
-    const current = item.folder_id || '';
-    const itemOptions = options.replace(`value="${escapeHtml(current)}"`, `value="${escapeHtml(current)}" selected`);
+    const itemOptions = folderOptionList(shelf.id, item.folder_id || '');
     return `
-      <div class="book-row">
+      <div class="book-row" draggable="true" data-item="${escapeHtml(item.id)}">
+        <input type="checkbox" class="pick-box" data-pick="${escapeHtml(item.id)}" ${state.selected.has(item.id) ? 'checked' : ''} />
         <span class="book-row-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
         <select class="mini-select" data-move-item="${escapeHtml(item.id)}" title="移动到文件夹">${itemOptions}</select>
         <button class="ghost tiny" data-remove-item="${escapeHtml(item.id)}">移出</button>
@@ -751,6 +809,358 @@ function bindShelfContentEvents(container) {
   });
   container.querySelectorAll('[data-remove-item]').forEach((btn) => {
     btn.addEventListener('click', () => removeShelfItem(btn.dataset.removeItem));
+  });
+  container.querySelectorAll('[data-pick]').forEach((box) => {
+    box.addEventListener('change', () => {
+      if (box.checked) state.selected.add(box.dataset.pick);
+      else state.selected.delete(box.dataset.pick);
+      syncBatchBar();
+    });
+  });
+  container.querySelectorAll('.book-row[data-item]').forEach((row) => {
+    row.addEventListener('dragstart', (event) => {
+      const id = row.dataset.item;
+      const ids = state.selected.has(id) && state.selected.size > 1
+        ? [...state.selected]
+        : [id];
+      state.drag = { kind: 'item', ids };
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', ids.join(','));
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      row.classList.remove('dragging');
+      state.drag = null;
+      clearDropTargets();
+    });
+    row.addEventListener('dragover', (event) => {
+      if (!state.drag || state.drag.kind !== 'item') return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      row.classList.add('drop-target');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+    row.addEventListener('drop', (event) => {
+      if (!state.drag || state.drag.kind !== 'item') return;
+      event.preventDefault();
+      event.stopPropagation();
+      row.classList.remove('drop-target');
+      const rect = row.getBoundingClientRect();
+      dropItemsOnItem([...state.drag.ids], row.dataset.item, event.clientY < rect.top + rect.height / 2);
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Shelf drag & drop + batch selection                                 */
+/* ------------------------------------------------------------------ */
+
+function clearDropTargets() {
+  document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+}
+
+function toggleSelectAll() {
+  const checked = $('pickAll').checked;
+  const boxes = $('shelfContent')?.querySelectorAll('[data-pick]') || [];
+  boxes.forEach((box) => {
+    box.checked = checked;
+    if (checked) state.selected.add(box.dataset.pick);
+    else state.selected.delete(box.dataset.pick);
+  });
+  syncBatchBar();
+}
+
+function syncBatchBar() {
+  const boxes = $('shelfContent')?.querySelectorAll('[data-pick]') || [];
+  const valid = [...state.selected].filter((id) => state.items.some((item) => item.id === id));
+  if (valid.length !== state.selected.size) {
+    state.selected = new Set(valid);
+  }
+  if ($('batchCount')) $('batchCount').textContent = valid.length;
+  if ($('batchMoveBtn')) $('batchMoveBtn').disabled = valid.length === 0;
+  if ($('batchRemoveBtn')) $('batchRemoveBtn').disabled = valid.length === 0;
+  if ($('pickAll')) {
+    $('pickAll').checked = boxes.length > 0 && [...boxes].every((box) => box.checked);
+  }
+}
+
+async function batchMoveSelected() {
+  const ids = [...state.selected];
+  if (!ids.length || !state.activeShelfId || state.activeShelfId === UNASSIGNED) return;
+  const folderId = $('batchFolder')?.value || null;
+  await moveShelfItems(ids, state.activeShelfId, folderId);
+}
+
+async function batchRemoveSelected() {
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  if (!confirm(`将选中的 ${ids.length} 本书移出书架？（书籍本身不会被删除）`)) return;
+  const now = Date.now();
+  const updates = ids
+    .map((id) => state.items.find((item) => item.id === id))
+    .filter(Boolean)
+    .map((item) => Object.assign({}, item, { deleted_at: now, updated_at: now }));
+  if (!updates.length) return;
+  try {
+    await pushSync({ shelf_items: updates });
+    state.selected.clear();
+    toast(`已移出 ${updates.length} 本书`);
+    await loadShelfData();
+  } catch (err) { toast(`移出失败：${err.message}`); }
+}
+
+async function moveShelfItems(ids, shelfId, folderId) {
+  const moving = ids
+    .map((id) => state.items.find((item) => item.id === id))
+    .filter(Boolean);
+  if (!moving.length) return;
+
+  const movingIds = new Set(moving.map((item) => item.id));
+  const existing = new Set(
+    state.items
+      .filter((item) => item.shelf_id === shelfId && !movingIds.has(item.id))
+      .map((item) => item.book_fingerprint),
+  );
+  if (moving.some((item) => existing.has(item.book_fingerprint))) {
+    toast('目标书架已包含这本书，已跳过');
+    return;
+  }
+
+  const maxOrder = Math.max(
+    -1,
+    ...state.items
+      .filter((item) => item.shelf_id === shelfId && (item.folder_id || null) === (folderId || null) && !movingIds.has(item.id))
+      .map((item) => item.sort_order),
+  );
+  const now = Date.now();
+  const updates = moving.map((item, index) => Object.assign({}, item, {
+    shelf_id: shelfId,
+    folder_id: folderId || null,
+    sort_order: maxOrder + 1 + index,
+    updated_at: now,
+  }));
+  try {
+    await pushSync({ shelf_items: updates });
+    state.selected.clear();
+    toast(updates.length > 1 ? `已移动 ${updates.length} 本书` : '已移动');
+    await loadShelfData();
+  } catch (err) { toast(`移动失败：${err.message}`); }
+}
+
+async function dropItemsOnItem(ids, targetId, before) {
+  const target = state.items.find((item) => item.id === targetId);
+  if (!target || ids.includes(targetId)) return;
+  const moving = ids
+    .map((id) => state.items.find((item) => item.id === id))
+    .filter(Boolean);
+  if (!moving.length) return;
+
+  const shelfId = target.shelf_id;
+  const folderId = target.folder_id || null;
+  const movingIds = new Set(moving.map((item) => item.id));
+  const existing = new Set(
+    state.items
+      .filter((item) => item.shelf_id === shelfId && !movingIds.has(item.id))
+      .map((item) => item.book_fingerprint),
+  );
+  if (moving.some((item) => existing.has(item.book_fingerprint))) {
+    toast('目标书架已包含这本书，已跳过');
+    return;
+  }
+
+  const siblings = state.items
+    .filter((item) => item.shelf_id === shelfId && (item.folder_id || null) === folderId && !movingIds.has(item.id))
+    .sort((a, b) => a.sort_order - b.sort_order);
+  const targetIndex = siblings.findIndex((item) => item.id === targetId);
+  if (targetIndex < 0) return;
+  siblings.splice(before ? targetIndex : targetIndex + 1, 0, ...moving);
+
+  const now = Date.now();
+  const updates = siblings.map((item, index) => Object.assign({}, item, {
+    shelf_id: shelfId,
+    folder_id: folderId,
+    sort_order: index,
+    updated_at: now,
+  }));
+  try {
+    await pushSync({ shelf_items: updates });
+    state.selected.clear();
+    await loadShelfData();
+  } catch (err) { toast(`移动失败：${err.message}`); }
+}
+
+async function reorderShelves(dragId, targetId, before) {
+  if (dragId === targetId) return;
+  const ordered = state.shelves
+    .slice()
+    .sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'zh-CN'));
+  const from = ordered.findIndex((shelf) => shelf.id === dragId);
+  if (from < 0) return;
+  const [moved] = ordered.splice(from, 1);
+  const targetIndex = ordered.findIndex((shelf) => shelf.id === targetId);
+  if (targetIndex < 0) return;
+  ordered.splice(before ? targetIndex : targetIndex + 1, 0, moved);
+
+  const now = Date.now();
+  const updates = ordered.map((shelf, index) => Object.assign({}, shelf, {
+    sort_order: index,
+    updated_at: now,
+  }));
+  try {
+    await pushSync({ shelves: updates });
+    await loadShelfData();
+  } catch (err) { toast(`排序失败：${err.message}`); }
+}
+
+async function reorderFolders(dragId, targetId, before) {
+  const drag = findFolder(dragId);
+  const target = findFolder(targetId);
+  if (!drag || !target || drag.shelf_id !== target.shelf_id) return;
+  const parent = target.parent_folder_id || null;
+  const siblings = state.folders
+    .filter((folder) => folder.shelf_id === drag.shelf_id
+      && (folder.parent_folder_id || null) === parent
+      && folder.id !== dragId)
+    .sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'zh-CN'));
+  const targetIndex = siblings.findIndex((folder) => folder.id === targetId);
+  if (targetIndex < 0) return;
+  siblings.splice(before ? targetIndex : targetIndex + 1, 0, drag);
+
+  const now = Date.now();
+  const updates = siblings.map((folder, index) => Object.assign({}, folder, {
+    parent_folder_id: parent,
+    sort_order: index,
+    updated_at: now,
+  }));
+  try {
+    await pushSync({ shelf_folders: updates });
+    await loadShelfData();
+  } catch (err) { toast(`排序失败：${err.message}`); }
+}
+
+async function reparentFolder(folderId, parentId) {
+  const folder = findFolder(folderId);
+  if (!folder) return;
+  if ((folder.parent_folder_id || null) === (parentId || null)) return;
+  const siblings = state.folders.filter((item) => item.shelf_id === folder.shelf_id
+    && (item.parent_folder_id || null) === (parentId || null)
+    && item.id !== folderId);
+  try {
+    await pushSync({
+      shelf_folders: [Object.assign({}, folder, {
+        parent_folder_id: parentId || null,
+        sort_order: siblings.length,
+        updated_at: Date.now(),
+      })],
+    });
+    toast('文件夹已移动');
+    await loadShelfData();
+  } catch (err) { toast(`移动失败：${err.message}`); }
+}
+
+function treeDropAllowed(node) {
+  const drag = state.drag;
+  if (!drag) return false;
+  if (node.dataset.unassigned) return false;
+
+  if (node.dataset.shelf) {
+    if (drag.kind === 'shelf') return drag.id !== node.dataset.shelf;
+    if (drag.kind === 'folder') {
+      const folder = findFolder(drag.id);
+      return Boolean(folder) && folder.shelf_id === node.dataset.shelf;
+    }
+    return drag.kind === 'item';
+  }
+
+  if (node.dataset.folder) {
+    if (drag.kind === 'shelf') return false;
+    if (drag.kind === 'folder') {
+      if (drag.id === node.dataset.folder) return false;
+      return !descendantFolderIds(drag.id).has(node.dataset.folder);
+    }
+    return drag.kind === 'item';
+  }
+  return false;
+}
+
+function bindTreeDragEvents() {
+  const tree = $('shelfTree');
+
+  tree.addEventListener('dragstart', (event) => {
+    const node = event.target.closest('[data-shelf], [data-folder]');
+    if (!node) return;
+    if (node.dataset.folder) {
+      state.drag = { kind: 'folder', id: node.dataset.folder };
+    } else {
+      state.drag = { kind: 'shelf', id: node.dataset.shelf };
+    }
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', state.drag.id);
+    node.classList.add('dragging');
+  });
+
+  tree.addEventListener('dragend', () => {
+    tree.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'));
+    state.drag = null;
+    clearDropTargets();
+  });
+
+  tree.addEventListener('dragover', (event) => {
+    const node = event.target.closest('[data-shelf], [data-folder], [data-unassigned]');
+    if (!node || !treeDropAllowed(node)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    clearDropTargets();
+    node.classList.add('drop-target');
+  });
+
+  tree.addEventListener('dragleave', (event) => {
+    const node = event.target.closest('[data-shelf], [data-folder]');
+    if (node && !node.contains(event.relatedTarget)) node.classList.remove('drop-target');
+  });
+
+  tree.addEventListener('drop', async (event) => {
+    const node = event.target.closest('[data-shelf], [data-folder]');
+    if (!node || !state.drag || !treeDropAllowed(node)) return;
+    event.preventDefault();
+    const drag = state.drag;
+    state.drag = null;
+    clearDropTargets();
+    tree.querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'));
+
+    const rect = node.getBoundingClientRect();
+    const before = event.clientY < rect.top + rect.height / 2;
+
+    if (drag.kind === 'item') {
+      if (node.dataset.folder) {
+        const folder = findFolder(node.dataset.folder);
+        if (folder) await moveShelfItems(drag.ids, folder.shelf_id, folder.id);
+      } else {
+        await moveShelfItems(drag.ids, node.dataset.shelf, null);
+      }
+      return;
+    }
+
+    if (drag.kind === 'shelf') {
+      if (node.dataset.shelf) await reorderShelves(drag.id, node.dataset.shelf, before);
+      return;
+    }
+
+    if (drag.kind === 'folder') {
+      const folder = findFolder(drag.id);
+      if (!folder) return;
+      if (node.dataset.shelf) {
+        await reparentFolder(drag.id, null);
+        return;
+      }
+      const targetFolder = findFolder(node.dataset.folder);
+      if (!targetFolder || targetFolder.shelf_id !== folder.shelf_id) return;
+      if ((folder.parent_folder_id || null) === (targetFolder.parent_folder_id || null)) {
+        await reorderFolders(drag.id, targetFolder.id, before);
+      } else {
+        await reparentFolder(drag.id, targetFolder.id);
+      }
+    }
   });
 }
 
@@ -1115,6 +1525,7 @@ function init() {
 
   $('newShelfBtn').addEventListener('click', createShelf);
   $('shelfTree').addEventListener('click', onTreeClick);
+  bindTreeDragEvents();
 
   $('closeDrawer').addEventListener('click', closeDrawer);
   $('closeDrawer2').addEventListener('click', closeDrawer);
@@ -1142,6 +1553,7 @@ function init() {
 
   loadBooks(true);
   loadExcluded();
+  resumeScanIfRunning();
 }
 
 init();

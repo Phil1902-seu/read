@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tracing_subscriber::EnvFilter;
 
-use crate::api::{build_router, AppState};
+use crate::api::{build_router, AppState, ScanState};
 use crate::db::Database;
 use crate::scanner::scan_libraries;
 
@@ -43,6 +43,7 @@ async fn main() {
         uploads_dir,
         covers_dir,
         auth_token,
+        scan: Arc::new(ScanState::default()),
     });
 
     let app = build_router(state);

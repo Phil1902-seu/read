@@ -35,6 +35,7 @@ impl TestApp {
             uploads_dir,
             covers_dir,
             auth_token: None,
+            scan: Arc::new(ScanState::default()),
         });
         Self {
             router: build_router(state),
@@ -349,6 +350,50 @@ async fn sync_push_accepts_shelf_only_payload() {
     let pull: serde_json::Value = json_body(pull).await;
     assert_eq!(pull["shelves"].as_array().unwrap().len(), 1);
     assert_eq!(pull["shelf_folders"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn async_scan_indexes_books_and_reports_status() {
+    let app = TestApp::new("async_scan");
+    std::fs::write(
+        app.dir.join("books").join("scan.txt"),
+        "第一章 扫描\n正文内容",
+    )
+    .unwrap();
+
+    let start = Request::builder()
+        .method("POST")
+        .uri("/api/v1/books/scan")
+        .body(Body::empty())
+        .unwrap();
+    let start = app.call(start).await;
+    assert_eq!(start.status(), StatusCode::ACCEPTED);
+    let start: serde_json::Value = json_body(start).await;
+    assert_eq!(start["started"], true);
+
+    let mut finished = None;
+    for _ in 0..100 {
+        let status = Request::builder()
+            .method("GET")
+            .uri("/api/v1/books/scan/status")
+            .body(Body::empty())
+            .unwrap();
+        let status = app.call(status).await;
+        assert_eq!(status.status(), StatusCode::OK);
+        let status: serde_json::Value = json_body(status).await;
+        if status["running"] == false && status["last_report"].is_object() {
+            finished = Some(status);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let status = finished.expect("scan did not finish in time");
+    assert_eq!(status["last_report"]["indexed"], 1);
+    assert_eq!(status["last_report"]["failed"], 0);
+    assert!(status["started_at"].is_number());
+    assert!(status["finished_at"].is_number());
+    assert!(status["error"].is_null());
 }
 
 #[tokio::test]

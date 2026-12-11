@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use read_core::model::BookFormat;
@@ -8,12 +9,40 @@ use walkdir::WalkDir;
 
 use crate::db::{BookSourceKind, Database};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ScanReport {
     pub scanned: usize,
     pub indexed: usize,
     pub excluded: usize,
     pub failed: usize,
+}
+
+/// Live counters updated while a scan is running, so the web console can show
+/// progress without waiting for the whole scan to finish.
+#[derive(Debug, Default)]
+pub struct ScanProgress {
+    scanned: AtomicUsize,
+    indexed: AtomicUsize,
+    excluded: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+impl ScanProgress {
+    pub fn reset(&self) {
+        self.scanned.store(0, Ordering::Relaxed);
+        self.indexed.store(0, Ordering::Relaxed);
+        self.excluded.store(0, Ordering::Relaxed);
+        self.failed.store(0, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> ScanReport {
+        ScanReport {
+            scanned: self.scanned.load(Ordering::Relaxed),
+            indexed: self.indexed.load(Ordering::Relaxed),
+            excluded: self.excluded.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
+        }
+    }
 }
 
 pub fn now_millis() -> i64 {
@@ -31,13 +60,24 @@ pub fn scan_libraries(
     covers_dir: &Path,
     db: &Database,
 ) -> ScanReport {
-    let mut report = ScanReport {
-        scanned: 0,
-        indexed: 0,
-        excluded: 0,
-        failed: 0,
-    };
+    scan_libraries_tracked(
+        books_dir,
+        uploads_dir,
+        covers_dir,
+        db,
+        &ScanProgress::default(),
+    )
+}
 
+/// Same as [`scan_libraries`], but reports counters through `progress` while
+/// the scan is still running.
+pub fn scan_libraries_tracked(
+    books_dir: &Path,
+    uploads_dir: &Path,
+    covers_dir: &Path,
+    db: &Database,
+    progress: &ScanProgress,
+) -> ScanReport {
     let _ = std::fs::create_dir_all(covers_dir);
     scan_root(
         books_dir,
@@ -45,7 +85,7 @@ pub fn scan_libraries(
         db,
         BookSourceKind::BooksRo,
         true,
-        &mut report,
+        progress,
     );
     scan_root(
         uploads_dir,
@@ -53,9 +93,9 @@ pub fn scan_libraries(
         db,
         BookSourceKind::Upload,
         false,
-        &mut report,
+        progress,
     );
-    report
+    progress.snapshot()
 }
 
 fn scan_root(
@@ -64,7 +104,7 @@ fn scan_root(
     db: &Database,
     source_kind: BookSourceKind,
     warn_missing: bool,
-    report: &mut ScanReport,
+    progress: &ScanProgress,
 ) {
     if !root.exists() {
         if warn_missing {
@@ -85,7 +125,7 @@ fn scan_root(
             continue;
         }
 
-        report.scanned += 1;
+        progress.scanned.fetch_add(1, Ordering::Relaxed);
         let path_str = path.to_string_lossy().into_owned();
 
         match parse_book_file(path) {
@@ -94,7 +134,7 @@ fn scan_root(
                     db.is_excluded(&parsed.metadata.fingerprint, &path_str),
                     Ok(true)
                 ) {
-                    report.excluded += 1;
+                    progress.excluded.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
 
@@ -116,14 +156,14 @@ fn scan_root(
                     now_millis(),
                 ) {
                     tracing::warn!(file = %path_str, error = %err, "failed to upsert book");
-                    report.failed += 1;
+                    progress.failed.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    report.indexed += 1;
+                    progress.indexed.fetch_add(1, Ordering::Relaxed);
                 }
             }
             Err(err) => {
                 tracing::warn!(file = %path.display(), error = %err, "failed to parse book");
-                report.failed += 1;
+                progress.failed.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

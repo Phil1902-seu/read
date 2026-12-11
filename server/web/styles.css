@@ -366,6 +366,49 @@ summary { cursor: pointer; font-size: 14px; }
 .preview-content a { color: var(--accent); }
 .preview-image { padding: 12px; background: var(--bg); border-radius: 8px; color: var(--muted); font-size: 13px; margin: 8px 0; }
 
+/* Scan progress, shelf drag & drop, batch selection */
+.scan-progress {
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--border);
+  margin: -6px 0 14px;
+}
+.scan-progress[hidden] { display: none; }
+.scan-progress i {
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--accent);
+  animation: scan-slide 1.1s ease-in-out infinite;
+}
+@keyframes scan-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
+.tree .node[draggable="true"] { cursor: grab; }
+.tree .node.dragging, .book-row.dragging { opacity: .45; }
+.tree .node.drop-target, .book-row.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+.tree .node.active.drop-target { outline-color: #fff; }
+
+.batch-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.batch-check { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+.pick-box { margin: 0; flex: none; }
+
 #toast {
   position: fixed;
   left: 50%;

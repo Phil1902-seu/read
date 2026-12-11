@@ -1,5 +1,6 @@
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
@@ -19,7 +20,7 @@ use crate::db::{
     BookQuery, BookSort, BookSourceFilter, BookSourceKind, BookSummary, BookUpdatePatch, Database,
     DeleteOutcome,
 };
-use crate::scanner::{now_millis, scan_libraries};
+use crate::scanner::{now_millis, scan_libraries_tracked, ScanProgress, ScanReport};
 
 mod sync_api;
 
@@ -32,6 +33,74 @@ const WEB_APP_JS: &str = include_str!("../web/app.js");
 pub const MAX_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_COVER_BYTES: usize = 32 * 1024 * 1024;
 
+/// Shared status of the background library scan.
+pub struct ScanState {
+    running: AtomicBool,
+    started_at: AtomicI64,
+    finished_at: AtomicI64,
+    progress: ScanProgress,
+    last_report: Mutex<Option<ScanReport>>,
+    error: Mutex<Option<String>>,
+}
+
+impl Default for ScanState {
+    fn default() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            started_at: AtomicI64::new(0),
+            finished_at: AtomicI64::new(0),
+            progress: ScanProgress::default(),
+            last_report: Mutex::new(None),
+            error: Mutex::new(None),
+        }
+    }
+}
+
+impl ScanState {
+    /// Claims the scan slot; returns `false` when a scan is already running.
+    fn begin(&self) -> bool {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return false;
+        }
+        self.progress.reset();
+        self.started_at.store(now_millis(), Ordering::SeqCst);
+        self.finished_at.store(0, Ordering::SeqCst);
+        *self.last_report.lock().unwrap() = None;
+        *self.error.lock().unwrap() = None;
+        true
+    }
+
+    fn finish(&self, result: Result<ScanReport, String>) {
+        match result {
+            Ok(report) => *self.last_report.lock().unwrap() = Some(report),
+            Err(err) => *self.error.lock().unwrap() = Some(err),
+        }
+        self.finished_at.store(now_millis(), Ordering::SeqCst);
+        self.running.store(false, Ordering::SeqCst);
+    }
+
+    fn status(&self) -> ScanStatusResponse {
+        let started_at = timestamp(self.started_at.load(Ordering::SeqCst));
+        let finished_at = timestamp(self.finished_at.load(Ordering::SeqCst));
+        ScanStatusResponse {
+            running: self.running.load(Ordering::SeqCst),
+            started_at,
+            finished_at,
+            progress: self.progress.snapshot(),
+            last_report: self.last_report.lock().unwrap().clone(),
+            error: self.error.lock().unwrap().clone(),
+        }
+    }
+}
+
+fn timestamp(value: i64) -> Option<i64> {
+    (value > 0).then_some(value)
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
@@ -39,6 +108,7 @@ pub struct AppState {
     pub uploads_dir: PathBuf,
     pub covers_dir: PathBuf,
     pub auth_token: Option<String>,
+    pub scan: Arc<ScanState>,
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -47,6 +117,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/books", get(list_books))
         .route("/books/count", get(count_books))
         .route("/books/scan", post(trigger_scan))
+        .route("/books/scan/status", get(scan_status))
         .route(
             "/books/upload",
             post(upload_book).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
@@ -221,19 +292,66 @@ async fn count_books(
     Ok(Json(BookCountResponse { total }))
 }
 
-async fn trigger_scan(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, StatusCode> {
-    let books_dir = state.books_dir.clone();
-    let uploads_dir = state.uploads_dir.clone();
-    let covers_dir = state.covers_dir.clone();
-    let db = state.db.clone();
+#[derive(Serialize)]
+struct ScanStartResponse {
+    started: bool,
+    running: bool,
+}
 
-    let report = tokio::task::spawn_blocking(move || {
-        scan_libraries(&books_dir, &uploads_dir, &covers_dir, &db)
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+#[derive(Serialize)]
+struct ScanStatusResponse {
+    running: bool,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+    progress: ScanReport,
+    last_report: Option<ScanReport>,
+    error: Option<String>,
+}
 
-    Ok(Json(report))
+async fn trigger_scan(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    if !state.scan.begin() {
+        return (
+            StatusCode::ACCEPTED,
+            Json(ScanStartResponse {
+                started: false,
+                running: true,
+            }),
+        );
+    }
+
+    let scan_state = state.clone();
+    tokio::spawn(async move {
+        let worker = scan_state.clone();
+        let join = tokio::task::spawn_blocking(move || {
+            scan_libraries_tracked(
+                &worker.books_dir,
+                &worker.uploads_dir,
+                &worker.covers_dir,
+                &worker.db,
+                &worker.scan.progress,
+            )
+        })
+        .await;
+
+        match join {
+            Ok(report) => scan_state.scan.finish(Ok(report)),
+            Err(err) => scan_state
+                .scan
+                .finish(Err(format!("扫描线程异常终止：{err}"))),
+        }
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(ScanStartResponse {
+            started: true,
+            running: true,
+        }),
+    )
+}
+
+async fn scan_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.scan.status())
 }
 
 async fn get_book(

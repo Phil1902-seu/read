@@ -172,7 +172,8 @@
 | `GET` | `/api/v1/health` | 健康检查与服务端版本信息 |
 | `GET` | `/api/v1/books` | 分页查询书库，支持 `q`、`format`、`source`、`sort`、`order`、`unassigned`、`limit`、`offset` |
 | `GET` | `/api/v1/books/count` | 按相同筛选条件返回书库总数（`{"total": N}`） |
-| `POST` | `/api/v1/books/scan` | 扫描 `/books` 与 `/data/uploads/` |
+| `POST` | `/api/v1/books/scan` | 异步启动 `/books` 与 `/data/uploads/` 扫描，立即返回 `202`；同一时间只允许一个扫描任务 |
+| `GET` | `/api/v1/books/scan/status` | 查询扫描状态：`running`、`started_at`/`finished_at`、实时 `progress`、`last_report` 与 `error` |
 | `POST` | `/api/v1/books/upload` | Multipart 上传 `.epub`/`.txt`，按 `rf1` 去重 |
 | `GET` | `/api/v1/books/{fingerprint}` | 获取单本书元数据与章节信息 |
 | `GET` | `/api/v1/books/{fingerprint}/chapters/{index}` | 获取单章结构化正文 `ChapterDocument`，用于校验解析或网页预览 |
