@@ -1,5 +1,6 @@
 # Rust
 /target/
+/.toolchains/
 **/*.rs.bk
 
 # NAS runtime data
@@ -8,6 +9,7 @@
 
 # Android / Gradle
 /android/.gradle/
+/android/.kotlin/
 /android/**/build/
 /android/.idea/
 /android/local.properties
