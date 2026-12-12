@@ -30,6 +30,7 @@ data class ServerSetupUiState(
     val connection: ConnectionState = ConnectionState.Idle,
     val nativeFingerprint: String? = null,
     val nativeError: String? = null,
+    val hasSavedServer: Boolean = false,
 )
 
 class ServerSetupViewModel(
@@ -62,6 +63,7 @@ class ServerSetupViewModel(
                     },
                     nativeFingerprint = nativeResult.getOrNull(),
                     nativeError = nativeResult.exceptionOrNull()?.message,
+                    hasSavedServer = saved?.baseUrl?.isNotBlank() == true,
                 )
             }
         }
@@ -83,6 +85,7 @@ class ServerSetupViewModel(
             try {
                 val address = normalizeServerAddress(_uiState.value.serverAddress)
                 configRepository.save(ServerConfig(address, _uiState.value.token))
+                _uiState.update { it.copy(serverAddress = address, hasSavedServer = true) }
                 val health = healthChecker.check(address)
                 _uiState.update {
                     it.copy(serverAddress = address, connection = ConnectionState.Success(health))

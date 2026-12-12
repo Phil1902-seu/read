@@ -29,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -65,6 +66,7 @@ fun ServerSetupScreen(
     onServerAddressChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
     onSaveAndCheck: () -> Unit,
+    onOpenLibrary: () -> Unit,
 ) {
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { contentPadding ->
         Box(
@@ -87,12 +89,13 @@ fun ServerSetupScreen(
                     onServerAddressChange = onServerAddressChange,
                     onTokenChange = onTokenChange,
                     onSaveAndCheck = onSaveAndCheck,
+                    onOpenLibrary = onOpenLibrary,
                 )
                 Spacer(Modifier.height(24.dp))
                 NativeCoreCard(state)
                 Spacer(Modifier.height(20.dp))
                 Text(
-                    text = "M0 基础版本 · 服务器连接与共享核心验证",
+                    text = "M1 · 远程书库与按需缓存",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -146,6 +149,7 @@ private fun ServerConfigCard(
     onServerAddressChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
     onSaveAndCheck: () -> Unit,
+    onOpenLibrary: () -> Unit,
 ) {
     var tokenVisible by rememberSaveable { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -240,6 +244,24 @@ private fun ServerConfigCard(
                 Text(if (state.connection is ConnectionState.Checking) "正在连接" else "保存并测试连接")
             }
             ConnectionFeedback(state.connection)
+            if (state.hasSavedServer || state.connection is ConnectionState.Success) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onOpenLibrary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(7.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("进入书库")
+                }
+            }
         }
     }
 }

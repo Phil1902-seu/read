@@ -10,6 +10,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
@@ -18,14 +21,29 @@ import com.read.app.ui.ReadTheme
 import com.read.corerust.fingerprintBytes
 
 class MainActivity : ComponentActivity() {
-    private val viewModel by viewModels<ServerSetupViewModel> {
-        val container = (application as ReadApplication).container
+    private val container get() = (application as ReadApplication).container
+
+    private val setupViewModel by viewModels<ServerSetupViewModel> {
         viewModelFactory {
             initializer {
                 ServerSetupViewModel(
                     configRepository = container.serverConfigRepository,
                     healthChecker = container.healthChecker,
                     nativeFingerprint = { fingerprintBytes("Read M0".encodeToByteArray()) },
+                )
+            }
+        }
+    }
+
+    private val libraryViewModel by viewModels<LibraryViewModel> {
+        viewModelFactory {
+            initializer {
+                LibraryViewModel(
+                    configRepository = container.serverConfigRepository,
+                    libraryClient = container.libraryClient,
+                    downloader = container.bookDownloader,
+                    bookCache = container.bookCacheRepository,
+                    downloadDir = container.downloadDir,
                 )
             }
         }
@@ -39,14 +57,33 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             ReadTheme {
-                val state by viewModel.uiState.collectAsStateWithLifecycle()
+                var showLibrary by rememberSaveable { mutableStateOf(false) }
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    ServerSetupScreen(
-                        state = state,
-                        onServerAddressChange = viewModel::onServerAddressChange,
-                        onTokenChange = viewModel::onTokenChange,
-                        onSaveAndCheck = viewModel::saveAndCheck,
-                    )
+                    if (showLibrary) {
+                        val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+                        LibraryScreen(
+                            state = libraryState,
+                            onQueryChange = libraryViewModel::onQueryChange,
+                            onSearch = libraryViewModel::refresh,
+                            onRefresh = libraryViewModel::refresh,
+                            onDownload = libraryViewModel::download,
+                            onBack = { showLibrary = false },
+                            onDismissError = libraryViewModel::dismissError,
+                            onMessageShown = libraryViewModel::consumeMessage,
+                        )
+                    } else {
+                        val state by setupViewModel.uiState.collectAsStateWithLifecycle()
+                        ServerSetupScreen(
+                            state = state,
+                            onServerAddressChange = setupViewModel::onServerAddressChange,
+                            onTokenChange = setupViewModel::onTokenChange,
+                            onSaveAndCheck = setupViewModel::saveAndCheck,
+                            onOpenLibrary = {
+                                showLibrary = true
+                                libraryViewModel.refresh()
+                            },
+                        )
+                    }
                 }
             }
         }
