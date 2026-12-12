@@ -23,6 +23,13 @@
 - `core-db`：`cached_books` 缓存索引表（数据库版本 2，含 1→2 迁移），记录本地文件路径与缓存时间。
 - `app`：书库页展示 NAS 远程书籍、搜索、下拉刷新入口、单本下载进度与「已缓存」标记；服务器不可达时回退展示已缓存书籍。
 
+### M2 离线阅读闭环
+
+- `read-core`：UniFFI 新增 `MobileBook` 对象（`openFile`/`title`/`author`/`chapterCount`/`chaptersJson`/`chapterJson`），章节列表在打开时解析一次，章节正文按需读取并输出结构化 JSON。
+- `core-native`：`RustBook` 把 Rust 章节 JSON 映射为 `ChapterSummary` / `BookChapter` / `ReaderBlock`（标题、段落、粗斜体、链接、插图、分隔线）。
+- `core-db`：`reading_progress` 阅读进度表（数据库版本 3，含 2→3 迁移）。
+- `app`：阅读页使用纸张配色与衬线排版滚动阅读，支持目录跳转、上一章/下一章、打开时恢复上次章节并自动写回进度；书库中已缓存书籍点击即可阅读。
+
 构建环境：JDK 17、Android SDK 35、NDK 27.2.12479018、Rust `aarch64-linux-android` target、`cargo-ndk` 3.5.4。
 
 ```bash

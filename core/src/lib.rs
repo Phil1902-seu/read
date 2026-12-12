@@ -28,11 +28,49 @@ pub type Result<T> = std::result::Result<T, CoreError>;
 
 #[cfg(test)]
 mod mobile_tests {
+    use super::mobile::MobileBook;
+
+    fn write_temp_txt(name: &str, content: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("read-mobile-{}-{name}.txt", std::process::id()));
+        std::fs::write(&path, content).expect("write temp txt");
+        path
+    }
+
     #[test]
     fn exports_rf1_fingerprint_for_android() {
         assert_eq!(
             crate::mobile::fingerprint_bytes(b"Read M0".to_vec()),
             "rf1:7:e05a9be7d221df7dfb08b274acc7cbc63d96c15b7b0674df55b8e4bb86433a50"
         );
+    }
+
+    #[test]
+    fn mobile_book_exposes_chapters_and_structured_blocks() {
+        let path = write_temp_txt(
+            "chapters",
+            "第一章 启程\n第一段正文。\n\n第二章 归途\n第二段正文。\n",
+        );
+
+        let book = MobileBook::open_file(path.to_string_lossy().into_owned()).expect("open txt book");
+
+        assert_eq!(2, book.chapter_count());
+        assert_eq!(None, book.author());
+        let chapters = book.chapters_json().expect("chapters json");
+        assert!(chapters.contains("第一章 启程"), "unexpected chapters: {chapters}");
+
+        let chapter = book.chapter_json(1).expect("chapter json");
+        assert!(chapter.contains("第二段正文"), "unexpected chapter: {chapter}");
+        assert!(chapter.contains("\"kind\":\"paragraph\""), "missing blocks: {chapter}");
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn mobile_book_reports_missing_file() {
+        let error = MobileBook::open_file("/nonexistent/read/missing.txt".to_string())
+            .err()
+            .expect("missing file must fail");
+
+        assert!(error.to_string().contains("I/O"), "unexpected error: {error}");
     }
 }

@@ -49,6 +49,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val readerViewModel by viewModels<ReaderViewModel> {
+        viewModelFactory {
+            initializer {
+                ReaderViewModel(
+                    parser = container.bookParser,
+                    progressRepository = container.readingProgressRepository,
+                )
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -58,31 +69,58 @@ class MainActivity : ComponentActivity() {
         setContent {
             ReadTheme {
                 var showLibrary by rememberSaveable { mutableStateOf(false) }
+                var showReader by rememberSaveable { mutableStateOf(false) }
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    if (showLibrary) {
-                        val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
-                        LibraryScreen(
-                            state = libraryState,
-                            onQueryChange = libraryViewModel::onQueryChange,
-                            onSearch = libraryViewModel::refresh,
-                            onRefresh = libraryViewModel::refresh,
-                            onDownload = libraryViewModel::download,
-                            onBack = { showLibrary = false },
-                            onDismissError = libraryViewModel::dismissError,
-                            onMessageShown = libraryViewModel::consumeMessage,
-                        )
-                    } else {
-                        val state by setupViewModel.uiState.collectAsStateWithLifecycle()
-                        ServerSetupScreen(
-                            state = state,
-                            onServerAddressChange = setupViewModel::onServerAddressChange,
-                            onTokenChange = setupViewModel::onTokenChange,
-                            onSaveAndCheck = setupViewModel::saveAndCheck,
-                            onOpenLibrary = {
-                                showLibrary = true
-                                libraryViewModel.refresh()
-                            },
-                        )
+                    when {
+                        showReader -> {
+                            val readerState by readerViewModel.uiState.collectAsStateWithLifecycle()
+                            ReaderScreen(
+                                state = readerState,
+                                onBack = { showReader = false },
+                                onPrevious = readerViewModel::previous,
+                                onNext = readerViewModel::next,
+                                onOpenChapter = readerViewModel::openChapter,
+                                onShowToc = readerViewModel::showToc,
+                                onDismissToc = readerViewModel::hideToc,
+                            )
+                        }
+                        showLibrary -> {
+                            val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+                            LibraryScreen(
+                                state = libraryState,
+                                onQueryChange = libraryViewModel::onQueryChange,
+                                onSearch = libraryViewModel::refresh,
+                                onRefresh = libraryViewModel::refresh,
+                                onDownload = libraryViewModel::download,
+                                onOpenBook = { item ->
+                                    val path = item.localPath
+                                    if (path != null) {
+                                        readerViewModel.open(
+                                            fingerprint = item.book.fingerprint,
+                                            fallbackTitle = item.book.title,
+                                            filePath = path,
+                                        )
+                                        showReader = true
+                                    }
+                                },
+                                onBack = { showLibrary = false },
+                                onDismissError = libraryViewModel::dismissError,
+                                onMessageShown = libraryViewModel::consumeMessage,
+                            )
+                        }
+                        else -> {
+                            val state by setupViewModel.uiState.collectAsStateWithLifecycle()
+                            ServerSetupScreen(
+                                state = state,
+                                onServerAddressChange = setupViewModel::onServerAddressChange,
+                                onTokenChange = setupViewModel::onTokenChange,
+                                onSaveAndCheck = setupViewModel::saveAndCheck,
+                                onOpenLibrary = {
+                                    showLibrary = true
+                                    libraryViewModel.refresh()
+                                },
+                            )
+                        }
                     }
                 }
             }

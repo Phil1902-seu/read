@@ -95,7 +95,7 @@ fun ServerSetupScreen(
                 NativeCoreCard(state)
                 Spacer(Modifier.height(20.dp))
                 Text(
-                    text = "M1 · 远程书库与按需缓存",
+                    text = "M2 · 远程书库与离线阅读",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally),

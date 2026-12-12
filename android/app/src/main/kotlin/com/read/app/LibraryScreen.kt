@@ -62,6 +62,7 @@ fun LibraryScreen(
     onSearch: () -> Unit,
     onRefresh: () -> Unit,
     onDownload: (String) -> Unit,
+    onOpenBook: (LibraryBook) -> Unit,
     onBack: () -> Unit,
     onDismissError: () -> Unit,
     onMessageShown: () -> Unit,
@@ -137,6 +138,11 @@ fun LibraryScreen(
                             item = item,
                             progress = state.downloads[item.book.fingerprint],
                             onDownload = { onDownload(item.book.fingerprint) },
+                            onOpen = if (item.localPath != null) {
+                                { onOpenBook(item) }
+                            } else {
+                                null
+                            },
                         )
                     }
                 }
@@ -252,8 +258,18 @@ private fun BookRow(
     item: LibraryBook,
     progress: DownloadProgress?,
     onDownload: () -> Unit,
+    onOpen: (() -> Unit)?,
 ) {
     Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onOpen != null) {
+                    Modifier.clickable(onClick = onOpen)
+                } else {
+                    Modifier
+                },
+            ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {

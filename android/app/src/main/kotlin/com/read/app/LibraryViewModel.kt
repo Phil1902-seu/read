@@ -27,6 +27,7 @@ data class DownloadProgress(val downloaded: Long, val total: Long) {
 data class LibraryBook(
     val book: RemoteBook,
     val cached: Boolean = false,
+    val localPath: String? = null,
 )
 
 data class LibraryUiState(
@@ -58,11 +59,12 @@ class LibraryViewModel(
         viewModelScope.launch {
             bookCache.observeCached().collect { cached ->
                 cachedBooks = cached
-                val cachedFingerprints = cached.mapTo(HashSet()) { it.fingerprint }
+                val cachedByFingerprint = cached.associateBy { it.fingerprint }
                 _uiState.update { state ->
                     state.copy(
                         books = state.books.map {
-                            it.copy(cached = it.book.fingerprint in cachedFingerprints)
+                            val entry = cachedByFingerprint[it.book.fingerprint]
+                            it.copy(cached = entry != null, localPath = entry?.localPath)
                         },
                     )
                 }
@@ -102,14 +104,15 @@ class LibraryViewModel(
                         limit = 200,
                     ),
                 )
-                val cachedFingerprints = cachedBooks.mapTo(HashSet()) { it.fingerprint }
+                val cachedByFingerprint = cachedBooks.associateBy { it.fingerprint }
                 _uiState.update { state ->
                     state.copy(
                         isLoading = false,
                         serverAddress = baseUrl,
                         error = null,
                         books = books.map { book ->
-                            LibraryBook(book, book.fingerprint in cachedFingerprints)
+                            val entry = cachedByFingerprint[book.fingerprint]
+                            LibraryBook(book, entry != null, entry?.localPath)
                         },
                     )
                 }
@@ -214,5 +217,6 @@ class LibraryViewModel(
             updatedAt = cachedAt,
         ),
         cached = true,
+        localPath = localPath,
     )
 }
