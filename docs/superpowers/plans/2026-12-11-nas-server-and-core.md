@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (Workspace), `read-core` (`sha2`, `zip`, `quick-xml`, `encoding_rs`, `regex`, `serde`, `thiserror`), `read-server` (`axum` + `multipart`, `tokio`, `tower-http`, `rusqlite` bundled, `walkdir`, `tracing`), Docker Compose (fnOS).
 
-**Spec:** [2026-12-11-read-system-design.md](file:///home/phil/Work/read/docs/superpowers/specs/2026-12-11-read-system-design.md)
+**Spec:** [2026-12-11-read-system-design.md](specs/2026-12-11-read-system-design.md)
 
 ## Global Constraints
 
@@ -81,7 +81,7 @@ fn parses_epub_xhtml_blocks_and_inline_styles() {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-core content`
+Run: `cargo test -p read-core content`
 Expected: FAIL with module `content` not found.
 
 - [ ] **Step 3: Define `InlineRun`, `ContentBlock`, `ChapterDocument` in `core/src/model.rs` and implement `core/src/parser/content.rs`**
@@ -95,7 +95,7 @@ Expected: FAIL with module `content` not found.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-core --offline`
+Run: `cargo test -p read-core --offline`
 Expected: PASS (all existing 7 tests + new `content` and NCX title tests).
 
 - [ ] **Step 5: Commit**
@@ -184,7 +184,7 @@ fn search_chapters_finds_hits_with_source_offset_and_snippet() {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-core`
+Run: `cargo test -p read-core`
 Expected: FAIL because `cleaning` and `search` modules do not exist.
 
 - [ ] **Step 3: Add `regex = "1"` (with `default-features = false, features = ["std", "unicode-case", "unicode-perl"]` to stay pure Rust) to `core/Cargo.toml` and implement `cleaning.rs` + `search.rs`**
@@ -195,7 +195,7 @@ Expected: FAIL because `cleaning` and `search` modules do not exist.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-core`
+Run: `cargo test -p read-core`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -258,7 +258,7 @@ fn break_folder_cycles_resolves_concurrent_reparenting_by_updated_at() {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-core --offline break_folder_cycles`
+Run: `cargo test -p read-core --offline break_folder_cycles`
 Expected: FAIL (`ShelfFolder`, `break_folder_cycles` not defined).
 
 - [ ] **Step 3: Implement virtual shelf, folder, item, replace rule, and reading session structs + LWW merge & cycle-breaking in `core/src/sync.rs`**
@@ -269,7 +269,7 @@ Expected: FAIL (`ShelfFolder`, `break_folder_cycles` not defined).
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-core --offline`
+Run: `cargo test -p read-core --offline`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -373,7 +373,7 @@ fn stats_include_anonymous_local_sessions_in_totals_and_are_idempotent() {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-server --offline`
+Run: `cargo test -p read-server --offline`
 Expected: FAIL (missing methods/tables).
 
 - [ ] **Step 3: Extend `server/src/db.rs`, `server/src/scanner.rs`, and `server/src/main.rs`**
@@ -388,7 +388,7 @@ Expected: FAIL (missing methods/tables).
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-server --offline`
+Run: `cargo test -p read-server --offline`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -441,7 +441,7 @@ async fn metadata_patch_cover_put_and_delete_restore_flow() {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml -p read-server`
+Run: `cargo test -p read-server`
 Expected: FAIL (missing routes / `multipart` feature).
 
 - [ ] **Step 3: Enable `axum = { version = "0.7", features = ["multipart"] }` (and `http-body-util` in `[dev-dependencies]`) in `server/Cargo.toml` and implement handlers in `server/src/api.rs`**
@@ -456,7 +456,7 @@ Expected: FAIL (missing routes / `multipart` feature).
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cargo test --manifest-path /home/phil/Work/read/Cargo.toml --workspace`
+Run: `cargo test --workspace`
 Expected: PASS across both `read-core` and `read-server`.
 
 - [ ] **Step 5: Commit**
@@ -489,14 +489,14 @@ git commit -m "feat(server): add multipart upload, metadata/cover editing, stats
 
 - [ ] **Step 2: Clean up stale SMB/WebDAV references in `docs/ARCHITECTURE.md`, `docs/SYNC_PROTOCOL.md`, and `README.md`**
 
-Align `ARCHITECTURE.md` and `SYNC_PROTOCOL.md` with [2026-12-11-read-system-design.md](file:///home/phil/Work/read/docs/superpowers/specs/2026-12-11-read-system-design.md) (remove SMB/WebDAV sections, document `/api/v1/books/upload`, metadata/cover endpoints, virtual shelf sync entities, and `reading_sessions`).
+Align `ARCHITECTURE.md` and `SYNC_PROTOCOL.md` with [2026-12-11-read-system-design.md](specs/2026-12-11-read-system-design.md) (remove SMB/WebDAV sections, document `/api/v1/books/upload`, metadata/cover endpoints, virtual shelf sync entities, and `reading_sessions`).
 
 - [ ] **Step 3: Verify workspace tests and Docker Compose configuration**
 
 Run:
-1. `cargo test --manifest-path /home/phil/Work/read/Cargo.toml --workspace --offline` -> Expected: all tests PASS with 0 warnings.
-2. `docker compose -f /home/phil/Work/read/server/docker-compose.yml config` -> Expected: exit code 0, valid compose YAML with `/books:ro` and `/data`.
-3. `rg -n "WebDAV|SMB|webdav|smb" /home/phil/Work/read/docs/ARCHITECTURE.md /home/phil/Work/read/docs/SYNC_PROTOCOL.md /home/phil/Work/read/README.md` -> Expected: no matches.
+1. `cargo test --workspace --offline` -> Expected: all tests PASS with 0 warnings.
+2. `docker compose -f server/docker-compose.yml config` -> Expected: exit code 0, valid compose YAML with `/books:ro` and `/data`.
+3. `rg -n "WebDAV|SMB|webdav|smb" docs/ARCHITECTURE.md docs/SYNC_PROTOCOL.md README.md` -> Expected: no matches.
 
 - [ ] **Step 4: Commit**
 
