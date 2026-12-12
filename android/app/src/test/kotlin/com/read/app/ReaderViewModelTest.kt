@@ -337,9 +337,7 @@ class ReaderViewModelTest {
         var openedPath: String? = null
             private set
         var lastRules: List<TextRule> = emptyList()
-            private set
         var lastQuery: String? = null
-            private set
         var searchResults: List<SearchHit> = emptyList()
 
         override fun open(path: String): ParsedBook {

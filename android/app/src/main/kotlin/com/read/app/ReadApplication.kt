@@ -4,8 +4,14 @@ import android.app.Application
 import androidx.room.Room
 import com.read.core.db.BookCacheRepository
 import com.read.core.db.ReadDatabase
+import com.read.core.db.ReaderSettingsRepository
+import com.read.core.db.ReadingSessionRepository
+import com.read.core.db.ReplaceRuleRepository
 import com.read.core.db.RoomBookCacheRepository
+import com.read.core.db.RoomReaderSettingsRepository
 import com.read.core.db.RoomReadingProgressRepository
+import com.read.core.db.RoomReadingSessionRepository
+import com.read.core.db.RoomReplaceRuleRepository
 import com.read.core.db.ReadingProgressRepository
 import com.read.core.db.RoomServerConfigRepository
 import com.read.core.db.ServerConfigRepository
@@ -29,7 +35,11 @@ class AppContainer(context: android.content.Context) {
     private val serverClient = ReadServerClient()
 
     private val database = Room.databaseBuilder(context, ReadDatabase::class.java, "read.db")
-        .addMigrations(ReadDatabase.MIGRATION_1_2, ReadDatabase.MIGRATION_2_3)
+        .addMigrations(
+            ReadDatabase.MIGRATION_1_2,
+            ReadDatabase.MIGRATION_2_3,
+            ReadDatabase.MIGRATION_3_4,
+        )
         .build()
 
     val serverConfigRepository: ServerConfigRepository = RoomServerConfigRepository(
@@ -40,6 +50,15 @@ class AppContainer(context: android.content.Context) {
     )
     val readingProgressRepository: ReadingProgressRepository = RoomReadingProgressRepository(
         database.readingProgressDao(),
+    )
+    val readerSettingsRepository: ReaderSettingsRepository = RoomReaderSettingsRepository(
+        database.readerSettingsDao(),
+    )
+    val readingSessionRepository: ReadingSessionRepository = RoomReadingSessionRepository(
+        database.readingSessionDao(),
+    )
+    val replaceRuleRepository: ReplaceRuleRepository = RoomReplaceRuleRepository(
+        database.replaceRuleDao(),
     )
     val bookParser: BookParser = RustBookParser()
     val healthChecker: HealthChecker = serverClient

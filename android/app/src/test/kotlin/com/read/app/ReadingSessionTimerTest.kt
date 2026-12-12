@@ -19,9 +19,9 @@ class ReadingSessionTimerTest {
         val session = timer.finish(now = 300_000)
 
         assertEquals("rf1:1:a", session?.fingerprint)
-        assertEquals(80, session?.durationSeconds)
-        assertEquals(0, session?.startedAt)
-        assertEquals(300_000, session?.endedAt)
+        assertEquals(80L, session?.durationSeconds)
+        assertEquals(0L, session?.startedAt)
+        assertEquals(300_000L, session?.endedAt)
     }
 
     @Test
@@ -37,7 +37,7 @@ class ReadingSessionTimerTest {
 
         val session = timer.finish(now = 130_000)
 
-        assertEquals(90, session?.durationSeconds)
+        assertEquals(90L, session?.durationSeconds)
     }
 
     @Test

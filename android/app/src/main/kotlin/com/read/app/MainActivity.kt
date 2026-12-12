@@ -55,6 +55,9 @@ class MainActivity : ComponentActivity() {
                 ReaderViewModel(
                     parser = container.bookParser,
                     progressRepository = container.readingProgressRepository,
+                    settingsRepository = container.readerSettingsRepository,
+                    sessionRepository = container.readingSessionRepository,
+                    rulesRepository = container.replaceRuleRepository,
                 )
             }
         }
@@ -76,12 +79,31 @@ class MainActivity : ComponentActivity() {
                             val readerState by readerViewModel.uiState.collectAsStateWithLifecycle()
                             ReaderScreen(
                                 state = readerState,
-                                onBack = { showReader = false },
+                                onBack = {
+                                    readerViewModel.finishReading()
+                                    showReader = false
+                                },
                                 onPrevious = readerViewModel::previous,
                                 onNext = readerViewModel::next,
                                 onOpenChapter = readerViewModel::openChapter,
                                 onShowToc = readerViewModel::showToc,
                                 onDismissToc = readerViewModel::hideToc,
+                                onShowSettings = readerViewModel::showSettings,
+                                onHideSettings = readerViewModel::hideSettings,
+                                onUpdateSettings = readerViewModel::updateSettings,
+                                onToggleChrome = readerViewModel::toggleChrome,
+                                onShowSearch = readerViewModel::showSearch,
+                                onHideSearch = readerViewModel::hideSearch,
+                                onSearchQueryChange = readerViewModel::onSearchQueryChange,
+                                onSearch = readerViewModel::runSearch,
+                                onOpenSearchHit = readerViewModel::openSearchHit,
+                                onAddRule = readerViewModel::addRule,
+                                onToggleRule = readerViewModel::setRuleEnabled,
+                                onDeleteRule = readerViewModel::deleteRule,
+                                onInteraction = readerViewModel::onReaderInteraction,
+                                onIdleTick = readerViewModel::tickReading,
+                                onStartReading = readerViewModel::startReadingSession,
+                                onLeave = readerViewModel::finishReading,
                             )
                         }
                         showLibrary -> {
