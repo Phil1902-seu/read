@@ -66,6 +66,54 @@ mod mobile_tests {
     }
 
     #[test]
+    fn mobile_search_and_cleaning_rules_are_exposed() {
+        let path = write_temp_txt(
+            "search",
+            "第一章 启程\n黑暗森林就在眼前。\n\n第二章 归途\n广告推广 真正的正文。\n",
+        );
+        let book = MobileBook::open_file(path.to_string_lossy().into_owned()).expect("open txt book");
+
+        let hits = book
+            .search_json("黑暗森林".to_string(), None, None)
+            .expect("search json");
+        assert!(hits.contains("\"chapter_index\":0"), "unexpected hits: {hits}");
+        assert!(hits.contains("黑暗森林"), "unexpected hits: {hits}");
+
+        let rules = r#"[{"id":"r1","name":"去广告","pattern":"广告推广 ","replacement":"","is_regex":false,"scope_fingerprint":null,"enabled":true,"sort_order":0,"updated_at":1,"deleted_at":null}]"#;
+        let cleaned_hits = book
+            .search_json(
+                "广告推广".to_string(),
+                Some(rules.to_string()),
+                Some("rf1:x".to_string()),
+            )
+            .expect("search with rules");
+        assert_eq!("[]", cleaned_hits);
+
+        let chapter = book
+            .chapter_json_with_rules(1, rules.to_string(), "rf1:x".to_string())
+            .expect("chapter with rules");
+        assert!(!chapter.contains("广告推广"), "rule was not applied: {chapter}");
+        assert!(chapter.contains("真正的正文"), "unexpected chapter: {chapter}");
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn mobile_search_rejects_malformed_rules() {
+        let path = write_temp_txt("bad-rules", "第一章 启程\n正文。\n");
+        let book = MobileBook::open_file(path.to_string_lossy().into_owned()).expect("open txt book");
+
+        let error = book
+            .search_json("正文".to_string(), Some("{not json".to_string()), None)
+            .err()
+            .expect("malformed rules must fail");
+
+        assert!(error.to_string().contains("replace rules"), "unexpected error: {error}");
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn mobile_book_reports_missing_file() {
         let error = MobileBook::open_file("/nonexistent/read/missing.txt".to_string())
             .err()

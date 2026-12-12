@@ -2,8 +2,10 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::cleaning::{apply_replace_rules, ReplaceRule};
 use crate::fingerprint::compute_rf1_from_reader;
 use crate::model::{BookMetadata, ChapterInfo};
+use crate::search::search_book_chapters;
 use crate::parser;
 
 /// Error surfaced to mobile callers through UniFFI.
@@ -71,6 +73,60 @@ impl MobileBook {
         serde_json::to_string(&document).map_err(|error| MobileError::Book {
             reason: error.to_string(),
         })
+    }
+
+    /// Content fingerprint of the parsed book, used to scope cleaning rules.
+    pub fn fingerprint(&self) -> String {
+        self.metadata.fingerprint.clone()
+    }
+
+    /// One chapter with user replacement rules applied, keeping source anchors.
+    pub fn chapter_json_with_rules(
+        &self,
+        index: u32,
+        rules_json: String,
+        book_fingerprint: String,
+    ) -> Result<String, MobileError> {
+        let rules = parse_rules(Some(rules_json))?;
+        let document = parser::read_book_chapter(&self.path, index as usize)?;
+        let cleaned = apply_replace_rules(&document, &rules, &book_fingerprint)?;
+        serde_json::to_string(&cleaned).map_err(|error| MobileError::Book {
+            reason: error.to_string(),
+        })
+    }
+
+    /// Case-insensitive full-text search over every chapter as JSON hits.
+    ///
+    /// When `rules_json` is provided the chapters are cleaned first, so hits
+    /// match the text the reader actually sees.
+    pub fn search_json(
+        &self,
+        query: String,
+        rules_json: Option<String>,
+        book_fingerprint: Option<String>,
+    ) -> Result<String, MobileError> {
+        let rules = parse_rules(rules_json)?;
+        let fingerprint = book_fingerprint.unwrap_or_else(|| self.metadata.fingerprint.clone());
+        let mut chapters = Vec::with_capacity(self.metadata.chapters.len());
+        for index in 0..self.metadata.chapters.len() {
+            let document = parser::read_book_chapter(&self.path, index)?;
+            chapters.push(apply_replace_rules(&document, &rules, &fingerprint)?);
+        }
+        let hits = search_book_chapters(&chapters, &query);
+        serde_json::to_string(&hits).map_err(|error| MobileError::Book {
+            reason: error.to_string(),
+        })
+    }
+}
+
+fn parse_rules(rules_json: Option<String>) -> Result<Vec<ReplaceRule>, MobileError> {
+    match rules_json {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw).map_err(|error| {
+            MobileError::Book {
+                reason: format!("invalid replace rules: {error}"),
+            }
+        }),
+        _ => Ok(Vec::new()),
     }
 }
 
