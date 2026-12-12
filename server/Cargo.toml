@@ -20,4 +20,3 @@ walkdir = "2"
 
 [dev-dependencies]
 http-body-util = "0.1"
-serde_json = "1"
